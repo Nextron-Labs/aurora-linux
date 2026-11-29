@@ -549,8 +549,8 @@ func TestPrintWelcomeBannerDefaultVersion(t *testing.T) {
 	a := New(Parameters{JSONOutput: false, Version: ""})
 	a.printWelcomeBanner()
 
-	// Default version should be 0.1.4
-	if !strings.Contains(buf.String(), "v0.1.4") {
+	// An empty version falls back to DefaultVersion.
+	if !strings.Contains(buf.String(), "v"+DefaultVersion) {
 		t.Fatalf("expected default version in banner, got: %s", buf.String())
 	}
 }

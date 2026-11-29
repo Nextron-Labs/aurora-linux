@@ -663,7 +663,7 @@ func (a *Agent) printWelcomeBanner() {
 
 	version := strings.TrimSpace(a.params.Version)
 	if version == "" {
-		version = "0.1.4"
+		version = DefaultVersion
 	}
 	if !strings.HasPrefix(strings.ToLower(version), "v") {
 		version = "v" + version
