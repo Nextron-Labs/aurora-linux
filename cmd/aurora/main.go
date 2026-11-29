@@ -14,7 +14,7 @@ import (
 	"github.com/spf13/pflag"
 )
 
-var version = "0.2.0"
+var version = agent.DefaultVersion
 
 func main() {
 	// Anti-tamper canary helper: spawned by Aurora itself, never by users.
@@ -90,7 +90,7 @@ func main() {
 	flags.StringSliceVar(&params.SyslogFiles, "syslog-log", nil, "Optional: syslog-style log file to tail for the Sigma syslog/auth/sshd/cron rules (repeatable, e.g. /var/log/syslog, /var/log/auth.log, /var/log/messages)")
 	flags.BoolVar(&params.SyslogJournal, "syslog-journal", false, "Optional: also follow the systemd journal as syslog input (needs journalctl)")
 	flags.StringVar(&params.TamperProtection, "tamper-protection", "", "Anti-tamper mode: detect (default: alert on kill/ptrace/eBPF interference, canary self-test), enforce (also deny via BPF-LSM; blocks other tracing eBPF tools) or off")
-	flags.BoolVar(&params.StrictRules, "strict-rules", false, "Fail at startup if any Sigma rule cannot be loaded or can never match on this host (unsupported logsource/fields)")
+	flags.BoolVar(&params.StrictRules, "strict-rules", false, "Fail at startup if any Sigma rule cannot be loaded or can never match on this host (its logsource is not collected)")
 	flags.StringVar(&params.AuditMode, "audit-mode", "", "Source of auditd-compatible records for the Sigma linux/auditd rules: ebpf (default, no auditd needed), auditd (tail audit log instead), both, or off")
 	flags.StringSliceVar(&params.AuditLogFiles, "audit-log", nil, "Paths to auditd log files to process (repeatable; default /var/log/audit/audit.log in --audit-mode auditd or both; without --audit-mode, implies --audit-mode auditd)")
 
@@ -103,7 +103,7 @@ func main() {
 func helpLong(version string) string {
 	prettyVersion := strings.TrimSpace(version)
 	if prettyVersion == "" {
-		prettyVersion = "0.1.4"
+		prettyVersion = agent.DefaultVersion
 	}
 	if !strings.HasPrefix(strings.ToLower(prettyVersion), "v") {
 		prettyVersion = "v" + prettyVersion

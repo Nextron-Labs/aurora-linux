@@ -199,6 +199,12 @@ jobs:
           fi
           echo "value=${version}" >> "${GITHUB_OUTPUT}"
 
+      # Before the artifact download: checkout cleans the workspace.
+      - name: Check out release notes
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: docs/releases
+
       - name: Download package artifacts
         uses: actions/download-artifact@v4
         with:
@@ -211,5 +217,8 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.value }}
           name: Aurora Linux ${{ steps.version.outputs.value }}
+          # docs/releases/<tag>.md goes above the generated PR list. Without
+          # that file the action warns and publishes the generated notes only.
+          body_path: docs/releases/${{ steps.version.outputs.value }}.md
           files: dist/*.tar.gz
           generate_release_notes: true

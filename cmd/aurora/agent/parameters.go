@@ -98,7 +98,7 @@ type Parameters struct {
 	TamperProtection string
 
 	// StrictRules makes startup fail if any Sigma rule cannot be loaded or can
-	// never match on this host (unsupported logsource or fields).
+	// never match on this host (its logsource is not collected).
 	StrictRules bool
 
 	// AuditMode selects where auditd-compatible records (the input of the
@@ -143,10 +143,14 @@ func (p Parameters) ResolveAuditMode() (string, error) {
 	return "", fmt.Errorf("--audit-mode must be one of: ebpf, auditd, both, off (got %q)", p.AuditMode)
 }
 
+// DefaultVersion is the version Aurora reports when the build does not set
+// one (see -X main.version in the Makefile and release workflow).
+const DefaultVersion = "0.2.0"
+
 // DefaultParameters returns parameters with sensible defaults.
 func DefaultParameters() Parameters {
 	return Parameters{
-		Version:              "0.1.4",
+		Version:              DefaultVersion,
 		RingBufSizePages:     2048, // 8 MB
 		CorrelationCacheSize: 16384,
 		ThrottleRate:         1.0,
