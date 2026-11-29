@@ -340,6 +340,16 @@ Startup validation fails fast with actionable errors when:
 - format flags are not `syslog` or `json`.
 - `--tcp-target` / `--udp-target` are not valid `host:port`.
 
+### Releasing
+
+1. Set the new version in `DefaultVersion` (`cmd/aurora/agent/parameters.go`)
+   and `VERSION` (`Makefile`).
+2. Write the release notes to `docs/releases/vX.Y.Z.md` (Markdown, no title:
+   the release name is set by the workflow).
+3. Push the tag `vX.Y.Z`. `package-release.yml` builds the packages and
+   publishes the release with the notes file above GitHub's generated list of
+   merged PRs. Without a notes file only the generated list is used.
+
 ---
 
 ## 8. Testing
