@@ -12,7 +12,8 @@ Use this skill when the user asks to install Aurora, run it as a service, tune n
 - Target OS is Linux with `systemd`.
 - Root access is available (`sudo`).
 - Repo is available or Aurora package already exists under `/opt/aurora-linux`.
-- For source builds on Linux, `go`, `make`, `bpftool`, and `clang` are required.
+- For source builds on Linux, `go` (1.25+), `make`, `bpftool`, and `clang` are required.
+- Kernel 5.8+ with BTF (`/sys/kernel/btf/vmlinux`). Aurora logs at startup which monitor variant it uses (security hooks or syscall tracepoint fallback).
 
 ## Standard Workflow
 
@@ -28,10 +29,14 @@ sudo ./scripts/install-service.sh \
   --aurora-binary ./aurora \
   --aurora-util-binary ./aurora-util
 ```
-From extracted package under `/opt/aurora-linux`:
+From an extracted release package (`aurora-linux-vX.Y.Z-linux-<arch>.tar.gz`):
 ```bash
-sudo /opt/aurora-linux/scripts/install-service.sh
+cd aurora-linux-vX.Y.Z-linux-<arch>
+sudo ./scripts/install-service.sh
+# Offline hosts: use the bundled rules instead of downloading
+sudo ./scripts/install-service.sh --rules-source ./sigma-rules/linux
 ```
+An existing `/opt/aurora-linux/config/aurora.env` is kept (new defaults go to `aurora.env.new`) unless `--force-env` is given.
 
 3. Validate service health:
 ```bash
@@ -51,7 +56,10 @@ sudo tail -f /var/log/aurora-linux/aurora.log | jq .
 5. Verify rules directory and updater:
 ```bash
 sudo /opt/aurora-linux/aurora-util update-signatures
+sudo systemctl restart aurora
+sudo journalctl -u aurora -n 100 --no-pager | grep -E 'Sigma rules loaded|not active|excluded'
 ```
+The `Sigma rules loaded` line shows how many rules loaded; about 6% of the SigmaHQ Linux rules fail to load in Aurora's Sigma engine (counted as `failed`/`unsupported`). Syslog rules are excluded unless `--syslog-log` or `--syslog-journal` is set.
 
 ## Runtime Config Pattern
 
@@ -68,6 +76,8 @@ Common `AURORA_EXTRA_ARGS` examples:
 - `--min-level medium`
 - `--throttle-rate 0.5 --throttle-burst 3`
 - `--process-exclude /usr/bin/some-noisy-binary`
+- `--syslog-log /var/log/auth.log` (enables the SigmaHQ `linux/builtin` rules; repeatable) or `--syslog-journal`
+- `--tamper-protection enforce` (only after testing: it blocks other tracing eBPF tools such as bpftrace or Falco)
 - `--pprof-listen 127.0.0.1:6060` (only during troubleshooting)
 
 ## Noisy Detection Tuning Playbook
@@ -78,15 +88,20 @@ Apply these in order, from safest to most aggressive:
 - Increase threshold: `--min-level medium`
 - Tighten duplicate suppression: lower `--throttle-rate`, tune `--throttle-burst`
 
-2. Identify top noisy process candidates from logs:
+2. Identify the noisiest rules and processes from logs (JSON output):
 ```bash
 sudo tail -n 5000 /var/log/aurora-linux/aurora.log \
-  | jq -r '.Image,.ParentImage // empty' \
+  | jq -r 'select(.message == "Sigma match") | .sigma_title' \
+  | sort | uniq -c | sort -nr | head -20
+sudo tail -n 5000 /var/log/aurora-linux/aurora.log \
+  | jq -r 'select(.message == "Sigma match") | (.Image // .exe // empty)' \
   | sort | uniq -c | sort -nr | head -30
 ```
+Sysmon-style events carry `Image`; auditd-compatible records carry `exe`.
 
 3. Use `--process-exclude` only if still needed.
-- It is a substring match across `Image`, `CommandLine`, `ParentImage`, and `ParentCommandLine`.
+- It is a case-insensitive substring match across `Image`, `CommandLine`, `ParentImage`, and `ParentCommandLine`, and takes a single value.
+- It does not filter auditd-compatible records (`exe`, `proctitle`) or syslog lines.
 - Keep the filter narrow (prefer full path or specific command fragment).
 - Re-check detections after each change to avoid blind spots.
 
@@ -118,9 +133,10 @@ sudo /opt/aurora-linux/aurora-util collect-profile \
 
 4. Analyze with Go pprof tools:
 ```bash
-go tool pprof -top /tmp/aurora-profiles/<heap-profile>.pprof
-go tool pprof -top -base /tmp/aurora-profiles/<earlier-heap>.pprof /tmp/aurora-profiles/<later-heap>.pprof
-go tool pprof -http=:0 /tmp/aurora-profiles/<later-heap>.pprof
+# Files are named aurora-cpu-<N>s-<timestamp>.pprof, aurora-heap-<timestamp>.pprof, aurora-allocs-<timestamp>.pprof
+go tool pprof -top /tmp/aurora-profiles/aurora-heap-<timestamp>.pprof
+go tool pprof -top -base /tmp/aurora-profiles/aurora-heap-<earlier>.pprof /tmp/aurora-profiles/aurora-heap-<later>.pprof
+go tool pprof -http=:0 /tmp/aurora-profiles/aurora-heap-<later>.pprof
 ```
 
 5. If one allocation path dominates growth, report function/package hotspots and recommend the smallest safe mitigation first (rule level tuning, throttle changes, temporary process exclude).
@@ -134,12 +150,13 @@ Install recurring maintenance (signature refresh + service restart):
 sudo ./scripts/install-maintenance-cron.sh --schedule "17 3 * * *"
 ```
 
-Enable weekly binary upgrade in the same job when requested:
+Also upgrade the `aurora` binary on every run of the job when requested (`upgrade-aurora` replaces only `/opt/aurora-linux/aurora`):
 ```bash
 sudo ./scripts/install-maintenance-cron.sh \
   --schedule "17 3 * * *" \
   --enable-binary-upgrade
 ```
+For a weekly upgrade on a nightly job, add a second cron line with `AURORA_MAINT_UPGRADE_BINARY=1` instead (see `/opt/aurora-linux/deploy/templates/aurora-maintenance.cron.example`).
 
 Expected artifacts:
 - `/etc/cron.d/aurora-maintenance`
@@ -157,6 +174,10 @@ Expected artifacts:
   - Verify parent directory exists and permissions allow Aurora to open a regular file.
 - pprof bind error:
   - `--pprof-listen` must be loopback (`localhost`, `127.0.0.1`, or `::1`) and free port.
+- Tamper alerts (`alert_type=tamper`):
+  - Expected when an admin kills, signals or debugs Aurora, or loads other tracing eBPF tools. Stop and restart it with `systemctl`; a `kill -9` raises `unclean-previous-exit` on the next start.
+  - The canary self-test runs a helper every 30 s (exec, file in the temp directory, `sysinfo`, connect to `127.0.0.1:9`); other monitoring tools may see it.
+  - Repeated canary failures make Aurora exit so systemd restarts it; check `journalctl -u aurora` for the failing source.
 
 ## Agent Behavior Rules
 
