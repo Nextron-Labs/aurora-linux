@@ -1,0 +1,158 @@
+# Installation
+
+- [Release packages](#release-packages)
+- [Install as a service](#install-as-a-service)
+- [Build from source](#build-from-source)
+- [Updates with aurora-util](#updates-with-aurora-util)
+- [Scheduled maintenance](#scheduled-maintenance)
+- [Profiling](#profiling)
+
+## Release packages
+
+Each [release](https://github.com/Nextron-Labs/aurora-linux/releases) has one package per architecture: `aurora-linux-vX.Y.Z-linux-<arch>.tar.gz` for amd64, arm64 and 386.
+
+A package contains:
+
+- the `aurora` and `aurora-util` binaries
+- the bundled IOC files (`resources/iocs/`)
+- the systemd unit, the default config and templates
+- the install scripts
+- a snapshot of the SigmaHQ Linux rules (`sigma-rules/linux`)
+
+Run it in the foreground:
+
+```bash
+tar xzf aurora-linux-vX.Y.Z-linux-amd64.tar.gz
+cd aurora-linux-vX.Y.Z-linux-amd64
+sudo ./aurora --rules ./sigma-rules/linux --json
+```
+
+## Install as a service
+
+The install script supports Ubuntu/Debian, RHEL/Fedora and Arch.
+
+```bash
+# From an extracted release package
+sudo ./scripts/install-service.sh
+
+# Offline: use the bundled rules instead of downloading them
+sudo ./scripts/install-service.sh --rules-source ./sigma-rules/linux
+
+# From a source checkout, after building
+sudo ./scripts/install-service.sh --aurora-binary ./aurora --aurora-util-binary ./aurora-util
+```
+
+The script:
+
+1. installs the dependencies: systemd, cron, curl, tar, CA certificates
+2. copies Aurora, `aurora-util`, the IOC files and the templates to `/opt/aurora-linux`
+3. writes the config to `/opt/aurora-linux/config/aurora.env`, but keeps an existing one (the new defaults go to `aurora.env.new`)
+4. installs the Sigma rules to `/opt/aurora-linux/sigma-rules/rules/linux`, from `--rules-source` or downloaded from the latest SigmaHQ release
+5. installs `/etc/systemd/system/aurora.service`, then enables and starts it
+
+| Option | Effect |
+|---|---|
+| `--rules-source <dir>` | Copy rules from this folder instead of downloading them |
+| `--skip-signature-update` | Don't download rules |
+| `--force-env` | Overwrite an existing `aurora.env` |
+| `--skip-deps` | Don't install packages |
+| `--disable-service`, `--no-start` | Don't enable or don't start the service |
+| `--install-root <dir>` | Install somewhere other than `/opt/aurora-linux` |
+
+### Service configuration
+
+The service reads `/opt/aurora-linux/config/aurora.env`:
+
+| Variable | Default |
+|---|---|
+| `AURORA_RULES_DIR` | `/opt/aurora-linux/sigma-rules/rules/linux` |
+| `AURORA_LOG_FILE` | `/var/log/aurora-linux/aurora.log` |
+| `AURORA_OUTPUT_FLAG` | `--json` (empty for text output) |
+| `AURORA_EXTRA_ARGS` | Any other flags, e.g. `--min-level medium --syslog-log /var/log/auth.log` |
+
+Restart the service after a change: `sudo systemctl restart aurora`.
+
+Templates for log forwarding (rsyslog) and cron are installed under `/opt/aurora-linux/deploy/templates/`.
+
+### Manual setup
+
+If you don't want to use the script, from a source checkout:
+
+```bash
+sudo mkdir -p /opt/aurora-linux/config /opt/aurora-linux/resources /var/log/aurora-linux
+sudo cp aurora aurora-util /opt/aurora-linux/
+sudo cp -r resources/iocs /opt/aurora-linux/resources/
+sudo cp deploy/aurora.env /opt/aurora-linux/config/aurora.env
+sudo /opt/aurora-linux/aurora-util update-signatures
+sudo cp deploy/aurora.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now aurora
+```
+
+`/var/log/aurora-linux` must exist before the service starts.
+
+## Build from source
+
+You need a Linux host with Go 1.25+, clang and bpftool. The BPF programs are compiled against the running kernel's BTF.
+
+```bash
+make build    # generates the eBPF bindings if needed, then builds aurora and aurora-util
+make test
+make vet
+```
+
+The same steps by hand:
+
+```bash
+mkdir -p lib/provider/ebpf/bpf/headers
+bpftool btf dump file /sys/kernel/btf/vmlinux format c > lib/provider/ebpf/bpf/headers/vmlinux.h
+go generate ./lib/provider/ebpf/
+go build -o aurora ./cmd/aurora/
+go build -o aurora-util ./cmd/aurora-util/
+```
+
+Notes:
+
+- The generated eBPF bindings are not committed. Generate them on Linux before building or testing.
+- On macOS the code compiles against stubs, but the agent can't load its BPF programs.
+- `make build BUILDVCS=true` embeds VCS metadata in the binaries.
+
+## Updates with aurora-util
+
+```bash
+# Latest SigmaHQ rules to /opt/aurora-linux/sigma-rules/rules/linux (the old rules are kept as a backup)
+sudo /opt/aurora-linux/aurora-util update-signatures
+
+# Latest Aurora binary to /opt/aurora-linux/aurora
+sudo /opt/aurora-linux/aurora-util upgrade-aurora
+
+sudo systemctl restart aurora
+```
+
+Both commands accept `--version <tag>`, `--dry-run` and `--github-token` (default: the `GITHUB_TOKEN` variable). `upgrade-aurora` replaces only the `aurora` binary, not `aurora-util`, the IOC files or the service files.
+
+## Scheduled maintenance
+
+Install a cron job that updates the rules and restarts the service every night:
+
+```bash
+sudo /opt/aurora-linux/scripts/install-maintenance-cron.sh --schedule "17 3 * * *"
+```
+
+Add `--enable-binary-upgrade` to also upgrade the `aurora` binary on every run. For a weekly upgrade instead, add a second cron line that sets `AURORA_MAINT_UPGRADE_BINARY=1` (see `deploy/templates/aurora-maintenance.cron.example`).
+
+The job lives in `/etc/cron.d/aurora-maintenance` and runs `/opt/aurora-linux/bin/aurora-maintenance.sh`. It logs to `/var/log/aurora-linux/maintenance.log`.
+
+## Profiling
+
+To investigate CPU or memory use, start Aurora with a local pprof endpoint and collect profiles:
+
+```bash
+# Add to AURORA_EXTRA_ARGS, then restart the service
+--pprof-listen 127.0.0.1:6060
+
+# CPU (30 s) and heap profiles
+sudo /opt/aurora-linux/aurora-util collect-profile --pprof-url http://127.0.0.1:6060 --output-dir /tmp/aurora-profiles
+```
+
+`--pprof-listen` only accepts loopback addresses. Remove it when you're done.

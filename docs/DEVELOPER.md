@@ -4,7 +4,10 @@ This document is written for an LLM or developer picking up this codebase.
 It explains what Aurora Linux is, how the code is organized, what design
 decisions were made (and why), how it is tested, and what remains to be
 done. Read this before touching any source file. User-facing behavior (flags,
-event types, deployment) is documented in the [README](../README.md).
+event types, deployment) is documented in the [README](../README.md) and the
+user docs next to this file: [installation](installation.md),
+[configuration](configuration.md), [detection](detection.md) and
+[anti-tamper](anti-tamper.md).
 
 ---
 
@@ -29,8 +32,8 @@ shares **zero code** with it. This is an entirely separate Go codebase.
 
 ### Target environment
 
-- Linux kernel 5.8+ with BTF (`/sys/kernel/btf/vmlinux`). See the README's
-  kernel support matrix for what changes between 5.8 and 5.17+.
+- Linux kernel 5.8+ with BTF (`/sys/kernel/btf/vmlinux`). See [Kernel support](detection.md#kernel-support)
+  for what changes between 5.8 and 5.17+.
 - Runs as root (or with CAP_BPF + CAP_PERFMON + CAP_SYS_PTRACE).
 - Deployed as a systemd service (`deploy/aurora.service`).
 
@@ -237,8 +240,8 @@ field mapping. `utimensat` on watched files is reported as an auditd-style
 Category routing lives in `eventCategory()` (`lib/consumer/sigma/sigmaconsumer.go`);
 service routing uses `Services()`. Rules whose product is not `linux`, or whose
 service Aurora does not collect, are excluded at startup (`rule_coverage.go`).
-The field-level details of Event IDs 200, 0 and 300 are in the README
-("Auditd-Compatible Events", "Optional: syslog / journald input").
+The details of Event IDs 200, 0 and 300 are in [detection.md](detection.md)
+("auditd-style records", "Syslog and journald", "Reading a real auditd log").
 
 ### Event ID 1: process_creation
 
@@ -369,9 +372,9 @@ comment in `generate.go` that says otherwise is outdated.
 
 ### CLI flags
 
-The flags are documented in the README's "Configuration" table and defined in
+The flags are documented in [configuration.md](configuration.md) and defined in
 `cmd/aurora/main.go`. When adding a flag, also add it to `applyCLIOverrides`
-(`main.go`), to `yamlConfig` (`agent/config.go`) and to the README table.
+(`main.go`), to `yamlConfig` (`agent/config.go`) and to `configuration.md`.
 
 Startup validation (`agent/validate.go`) fails fast with actionable errors when:
 - `--rules` is missing, empty, or contains non-directory paths.
@@ -532,7 +535,7 @@ resolved in-kernel (`bpf/aurora_path.h`, `bpf_loop`) only on hits.
 `hookCoverage` in `listener_audit.go` decides, per hook that attached, which
 tracepoint programs of `audit_monitor.c` are skipped (per-operation fallback).
 
-Variants and fallbacks (see the README's kernel support matrix):
+Variants and fallbacks (see [Kernel support](detection.md#kernel-support)):
 - `audit_hooks.c` / `tamper_hooks.c` are built twice: default (path walk via
   `bpf_loop`, 5.17+) and `-DAURORA_LEGACY` (`auditHooksLegacy`,
   `tamperHooksLegacy`: 8 unrolled path steps, partial paths flagged with
