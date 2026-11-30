@@ -988,7 +988,7 @@ func TestWriteSignatureSourceMetadata(t *testing.T) {
 	os.MkdirAll(rulesDir, 0755)
 
 	release := githubRelease{TagName: "v2024.01.01"}
-	metaPath, err := writeSignatureSourceMetadata(rulesDir, "SigmaHQ/sigma", release, "https://example.test/archive.tgz")
+	metaPath, err := writeSignatureSourceMetadata(rulesDir, "SigmaHQ/sigma", release, "https://example.test/archive.tgz", "rules/linux")
 	if err != nil {
 		t.Fatalf("error = %v", err)
 	}
@@ -1004,6 +1004,9 @@ func TestWriteSignatureSourceMetadata(t *testing.T) {
 	if !strings.Contains(s, "v2024.01.01") {
 		t.Fatalf("metadata missing release: %s", s)
 	}
+	if !strings.Contains(s, "included_path=rules/linux\n") {
+		t.Fatalf("metadata missing included path: %s", s)
+	}
 }
 
 func TestWriteSignatureSourceMetadataNoAncestor(t *testing.T) {
@@ -1013,7 +1016,7 @@ func TestWriteSignatureSourceMetadataNoAncestor(t *testing.T) {
 	os.MkdirAll(rulesDir, 0755)
 
 	release := githubRelease{TagName: "v1.0"}
-	metaPath, err := writeSignatureSourceMetadata(rulesDir, "owner/repo", release, "https://example.test/a.tgz")
+	metaPath, err := writeSignatureSourceMetadata(rulesDir, "owner/repo", release, "https://example.test/a.tgz", "rules/linux")
 	if err != nil {
 		t.Fatalf("error = %v", err)
 	}

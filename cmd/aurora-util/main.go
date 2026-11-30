@@ -49,6 +49,12 @@ type signaturesOptions struct {
 	AssetName    string
 	GitHubToken  string
 	DryRun       bool
+	// IncludeOtherLinux also installs every rule tagged logsource product
+	// "linux" that lies outside SourceSubdir (for example in
+	// rules-emerging-threats), under <rules-dir>/linux-tagged. On by default.
+	IncludeOtherLinux bool
+	// IncludeOtherLinuxSet is true when the user passed the flag.
+	IncludeOtherLinuxSet bool
 }
 
 type upgradeOptions struct {
@@ -87,15 +93,17 @@ func main() {
 			if ctx == nil {
 				ctx = context.Background()
 			}
+			sigOpts.IncludeOtherLinuxSet = cmd.Flags().Changed("include-other-linux-rules")
 			return runUpdateSignatures(ctx, sigOpts)
 		},
 	}
 	sigCmd.Flags().StringVar(&sigOpts.Repo, "repo", "SigmaHQ/sigma", "GitHub repository in owner/repo format")
 	sigCmd.Flags().StringVar(&sigOpts.Version, "version", "latest", "Release tag to fetch (or \"latest\")")
 	sigCmd.Flags().StringVar(&sigOpts.RulesDir, "rules-dir", "/opt/aurora-linux/sigma-rules/rules/linux", "Destination directory for Linux Sigma rules")
-	sigCmd.Flags().StringVar(&sigOpts.SourceSubdir, "source-subdir", "rules/linux", "Subdirectory inside the release archive to install")
+	sigCmd.Flags().StringVar(&sigOpts.SourceSubdir, "source-subdir", defaultSourceSubdir, "Subdirectory inside the release archive to install")
 	sigCmd.Flags().StringVar(&sigOpts.AssetName, "asset", "", "Optional explicit release asset name")
 	sigCmd.Flags().StringVar(&sigOpts.GitHubToken, "github-token", "", "Optional GitHub API token (defaults to GITHUB_TOKEN env)")
+	sigCmd.Flags().BoolVar(&sigOpts.IncludeOtherLinux, "include-other-linux-rules", true, "Also install every Linux-tagged rule found outside --source-subdir (for example the Linux rules in rules-emerging-threats) under <rules-dir>/linux-tagged. On by default; use --include-other-linux-rules=false for --source-subdir only. Not applied by default when --source-subdir is changed")
 	sigCmd.Flags().BoolVar(&sigOpts.DryRun, "dry-run", false, "Print actions without writing changes")
 
 	var upOpts upgradeOptions
@@ -154,7 +162,12 @@ func runUpdateSignatures(ctx context.Context, opts signaturesOptions) error {
 		return err
 	}
 
-	archiveURL, archiveLabel, err := selectSignatureArchive(release, opts.AssetName)
+	includeOther := opts.includeOtherLinuxRules()
+	assetName := opts.AssetName
+	if assetName == "" && includeOther {
+		assetName = preferAllRulesAsset(release)
+	}
+	archiveURL, archiveLabel, err := selectSignatureArchive(release, assetName)
 	if err != nil {
 		return err
 	}
@@ -177,6 +190,13 @@ func runUpdateSignatures(ctx context.Context, opts signaturesOptions) error {
 	}
 
 	fmt.Printf("Prepared %d rule files from %s (%s)\n", filesWritten, release.TagName, archiveLabel)
+	if includeOther {
+		kept, err := stageOtherLinuxRules(archivePath, opts.SourceSubdir, stagedRules)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Prepared %d more Linux-tagged rule files from outside %s\n", kept, opts.SourceSubdir)
+	}
 	if opts.DryRun {
 		fmt.Printf("[dry-run] Would replace %s\n", opts.RulesDir)
 		return nil
@@ -187,7 +207,11 @@ func runUpdateSignatures(ctx context.Context, opts signaturesOptions) error {
 		return err
 	}
 
-	metadataPath, metadataErr := writeSignatureSourceMetadata(opts.RulesDir, opts.Repo, release, archiveURL)
+	includedPath := opts.SourceSubdir
+	if includeOther {
+		includedPath += ",all other rules with product linux"
+	}
+	metadataPath, metadataErr := writeSignatureSourceMetadata(opts.RulesDir, opts.Repo, release, archiveURL, includedPath)
 	if metadataErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to write SOURCE metadata: %v\n", metadataErr)
 	}
@@ -931,7 +955,7 @@ func writeReaderToFile(outputPath string, reader io.Reader, mode os.FileMode) er
 	return nil
 }
 
-func writeSignatureSourceMetadata(rulesDir, repo string, release githubRelease, archiveURL string) (string, error) {
+func writeSignatureSourceMetadata(rulesDir, repo string, release githubRelease, archiveURL, includedPath string) (string, error) {
 	sigmaRulesRoot := findAncestorDir(rulesDir, "sigma-rules")
 	if sigmaRulesRoot == "" {
 		return "", nil
@@ -939,11 +963,12 @@ func writeSignatureSourceMetadata(rulesDir, repo string, release githubRelease, 
 
 	metadataPath := filepath.Join(sigmaRulesRoot, "SOURCE.txt")
 	content := fmt.Sprintf(
-		"repo=https://github.com/%s\nrelease=%s\narchive=%s\nupdated_at=%s\nincluded_path=rules/linux\n",
+		"repo=https://github.com/%s\nrelease=%s\narchive=%s\nupdated_at=%s\nincluded_path=%s\n",
 		repo,
 		release.TagName,
 		archiveURL,
 		time.Now().UTC().Format(time.RFC3339),
+		includedPath,
 	)
 	if err := os.WriteFile(metadataPath, []byte(content), 0o644); err != nil {
 		return "", fmt.Errorf("writing %s: %w", metadataPath, err)
