@@ -208,10 +208,10 @@ func TestIsArchiveName(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// containsAny
+// hasAnyToken
 // ---------------------------------------------------------------------------
 
-func TestContainsAny(t *testing.T) {
+func TestHasAnyToken(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
@@ -222,14 +222,17 @@ func TestContainsAny(t *testing.T) {
 		{name: "match", value: "aurora-linux-amd64.tar.gz", candidates: []string{"linux", "darwin"}, want: true},
 		{name: "case_insensitive", value: "Aurora-LINUX.tar.gz", candidates: []string{"linux"}, want: true},
 		{name: "no_match", value: "aurora-darwin.tar.gz", candidates: []string{"linux", "windows"}, want: false},
+		{name: "underscore_kept", value: "aurora-linux-x86_64.tar.gz", candidates: []string{"x86_64"}, want: true},
+		{name: "no_substring_x86", value: "aurora-linux-x86_64.tar.gz", candidates: []string{"x86"}, want: false},
+		{name: "no_substring_arm", value: "aurora-linux-arm64.tar.gz", candidates: []string{"armv7", "arm"}, want: false},
 		{name: "empty_candidates", value: "anything", candidates: nil, want: false},
 		{name: "empty_value", value: "", candidates: []string{"linux"}, want: false},
 		{name: "empty_candidate_string", value: "test", candidates: []string{""}, want: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := containsAny(tc.value, tc.candidates); got != tc.want {
-				t.Fatalf("containsAny() = %v, want %v", got, tc.want)
+			if got := hasAnyToken(assetNameTokens(tc.value), tc.candidates); got != tc.want {
+				t.Fatalf("hasAnyToken() = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -466,7 +469,6 @@ func TestSelectAuroraAssetExplicitNotFound(t *testing.T) {
 
 func TestSelectAuroraAssetNoMatch(t *testing.T) {
 	t.Parallel()
-	// Use asset names without "aurora" to avoid the fallback path.
 	assets := []githubReleaseAsset{
 		{Name: "unrelated-tool-v1.0-windows-amd64.zip", BrowserDownloadURL: "https://example.test/win.zip"},
 		{Name: "readme.md", BrowserDownloadURL: "https://example.test/readme"},
@@ -477,6 +479,63 @@ func TestSelectAuroraAssetNoMatch(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no matching release asset") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestSelectAuroraAssetRejectsWrongPlatformAuroraArchive(t *testing.T) {
+	t.Parallel()
+	assets := []githubReleaseAsset{
+		{Name: "aurora-v1.0-windows-amd64.zip", BrowserDownloadURL: "https://example.test/win.zip"},
+		{Name: "aurora-linux-v1.0-linux-arm64.tar.gz", BrowserDownloadURL: "https://example.test/arm64.tgz"},
+	}
+	_, err := selectAuroraAsset(assets, "linux", "amd64", "")
+	if err == nil {
+		t.Fatal("expected error when no asset matches linux/amd64")
+	}
+	if !strings.Contains(err.Error(), "no matching release asset") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestSelectAuroraAssetMatchesWholeArchTokens(t *testing.T) {
+	t.Parallel()
+	assets := []githubReleaseAsset{
+		{Name: "aurora-linux-v1.0-linux-arm64.tar.gz", BrowserDownloadURL: "https://example.test/arm64.tgz"},
+		{Name: "aurora-linux-v1.0-linux-x86_64.tar.gz", BrowserDownloadURL: "https://example.test/x86_64.tgz"},
+	}
+	for _, arch := range []string{"arm", "386"} {
+		if asset, err := selectAuroraAsset(assets, "linux", arch, ""); err == nil {
+			t.Fatalf("arch %s: got %q, want no match", arch, asset.Name)
+		}
+	}
+	asset, err := selectAuroraAsset(assets, "linux", "amd64", "")
+	if err != nil {
+		t.Fatalf("amd64: error = %v", err)
+	}
+	if asset.Name != "aurora-linux-v1.0-linux-x86_64.tar.gz" {
+		t.Fatalf("amd64: got %q, want the x86_64 asset", asset.Name)
+	}
+}
+
+func TestSelectAuroraAssetV020ReleaseNames(t *testing.T) {
+	t.Parallel()
+	// The assets of the v0.2.0 release.
+	assets := []githubReleaseAsset{
+		{Name: "aurora-linux-v0.2.0-linux-386.tar.gz"},
+		{Name: "aurora-linux-v0.2.0-linux-amd64.tar.gz"},
+		{Name: "aurora-linux-v0.2.0-linux-arm64.tar.gz"},
+	}
+	for _, arch := range []string{"386", "amd64", "arm64"} {
+		asset, err := selectAuroraAsset(assets, "linux", arch, "")
+		if err != nil {
+			t.Fatalf("%s: error = %v", arch, err)
+		}
+		if want := "aurora-linux-v0.2.0-linux-" + arch + ".tar.gz"; asset.Name != want {
+			t.Fatalf("%s: got %q, want %q", arch, asset.Name, want)
+		}
+	}
+	if asset, err := selectAuroraAsset(assets, "linux", "arm", ""); err == nil {
+		t.Fatalf("arm: got %q, want no match (arm64 is a different architecture)", asset.Name)
 	}
 }
 
