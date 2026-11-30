@@ -125,6 +125,12 @@ A cron job can do this every night, see [Installation](docs/installation.md#sche
 - No DNS correlation yet, so rules and IOCs that need the destination hostname can't match.
 - Not yet verified: x86-64 kernels 5.8 to 5.16 and arm64 on real hardware, and long-running operation.
 
+## Presentation
+
+The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
+
+[![Title slide of the Aurora Linux v0.2.0 presentation](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
+
 ## Documentation
 
 - [Installation](docs/installation.md): packages, building from source, the service, updates
