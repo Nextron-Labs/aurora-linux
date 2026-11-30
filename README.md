@@ -58,7 +58,14 @@ Aurora can also ingest Linux audit logs (`/var/log/audit/audit.log`) in real tim
 
 ## Requirements
 
-- Linux kernel **5.8+** (recommended; 5.2+ with degraded support)
+- A Linux kernel **with BTF** (`CONFIG_DEBUG_INFO_BTF=y`), 5.8 or newer. Check that `/sys/kernel/btf/vmlinux` exists.
+  The BPF programs use CO-RE and need the kernel's BTF type information. Without it Aurora cannot start any eBPF
+  monitor and exits with `kernel too old or BTF disabled ... no BTF found`.
+  - The kernel version alone does not decide this: it depends on how the distribution built the kernel.
+  - Tested: Ubuntu 20.04 with the 5.11, 5.13 and 5.15 HWE kernels (work). Ubuntu 20.04 with the 5.8 HWE and
+    5.10 OEM kernels (no BTF, fail at startup).
+  - Not tested: 5.9, 5.12, 5.14, 5.16 and arm64 hardware.
+  - BPF ring buffer (5.8+) is used for event delivery; the perf buffer fallback for 5.2 to 5.7 is untested.
 - Root privileges (or `CAP_BPF` + `CAP_PERFMON` + `CAP_SYS_PTRACE`)
 - Go 1.24+ (build only)
 - clang + libbpf headers (BPF compilation only)
