@@ -1129,11 +1129,11 @@ func classifyBPFError(err error, program string) error {
 	case contains(errStr, "unknown func") || contains(errStr, "BTF"):
 		return fmt.Errorf(
 			"loading %s: kernel too old or BTF disabled. "+
-				"eBPF requires kernel 5.2+ with BTF. %w", program, err)
+				"eBPF requires kernel 5.8+ built with BTF (CONFIG_DEBUG_INFO_BTF). %w", program, err)
 	case contains(errStr, "EPERM") || contains(errStr, "operation not permitted"):
 		return fmt.Errorf(
 			"loading %s: insufficient privileges. "+
-				"Requires CAP_BPF+CAP_PERFMON (5.8+) or CAP_SYS_ADMIN (5.2-5.7) or root. %w", program, err)
+				"Requires root, or CAP_BPF and CAP_PERFMON. %w", program, err)
 	case contains(errStr, "ENOMEM"):
 		return fmt.Errorf(
 			"loading %s: memory limit too low. "+
