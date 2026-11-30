@@ -2,386 +2,145 @@
 
 # Aurora Linux
 
-Aurora Linux is a real-time Linux telemetry and detection agent.
+Real-time Sigma and IOC detection for Linux, built on eBPF.
 
-It attaches eBPF programs to kernel tracepoints (process exec, file open, network state changes, bpf syscalls, and file timestamp changes) and ingests Linux audit logs, enriches the captured telemetry in user space, and evaluates each event against Sigma rules and IOC feeds to emit high-signal alerts in text or JSON. The goal is practical host detection with low overhead and clear, actionable output.
+Aurora Linux watches processes, files, network connections and the kernel through eBPF. It matches every event against the [SigmaHQ](https://github.com/SigmaHQ/sigma) Linux rules and IOC lists, and writes alerts as text or JSON. One binary, no kernel module, no auditd.
 
-```mermaid
-flowchart LR
-  subgraph KERNEL["Kernel"]
-    E1["sched_process_exec"]
-    E2["sys_enter/sys_exit_openat"]
-    E3["inet_sock_set_state"]
-    E4["sys_enter/sys_exit_bpf"]
-    E5["sys_enter/sys_exit_utimensat"]
-  end
+Authors: Florian Roth, Pierre-Henri Pezier. Sponsored by Nextron Systems.
 
-  subgraph USER["User Space"]
-    L["eBPF Listener"]
-    AU["Audit Provider"]
-    C["Enrichment + Correlation"]
-    S["Sigma Engine"]
-  end
+![Aurora Linux architecture: eBPF programs in the kernel feed the eBPF listener and the audit records provider; with the optional syslog reader they pass through enrichment to the Sigma engine and the IOC matcher, whose alerts go to stdout, a log file or TCP/UDP](docs/aurora-architecture.png)
 
-  E1 --> L
-  E2 --> L
-  E3 --> L
-  E4 --> L
-  E5 --> L
-  L -->|ring buffers| C
-  AU -->|audit.log tail| C
-  C -->|LRU parent cache| S
-  S -->|JSON/text alerts| A["Alert Output"]
-```
+## Highlights
 
-## What It Detects
-
-Aurora Linux loads standard [Sigma rules](https://github.com/SigmaHQ/sigma) for Linux and matches them in real time against eBPF events and auditd logs:
-
-### eBPF Events
-
-| Event Type | Sysmon ID | eBPF Hook | Example Detections |
-|---|---|---|---|
-| **Process Creation** | 1 | `tracepoint/sched/sched_process_exec` | Reverse shells, base64 decode, webshell child processes, suspicious Java children |
-| **File Create Time Change** | 2 | `tracepoint/syscalls/sys_{enter,exit}_utimensat` | Timestomping detection (attackers hiding file modification times) |
-| **Network Connection** | 3 | `tracepoint/sock/inet_sock_set_state` | Bash reverse shells, malware callback ports, C2 on non-standard ports |
-| **File Event** | 11 | `tracepoint/syscalls/sys_{enter,exit}_openat` | Cron persistence, sudoers modification, rootkit lock files, downloads to /tmp |
-| **BPF Event** | 100 | `tracepoint/syscalls/sys_{enter,exit}_bpf` | Unauthorized BPF program loading, eBPF rootkit detection |
-
-### Auditd Events
-
-Aurora can also ingest Linux audit logs (`/var/log/audit/audit.log`) in real time and match them against [SigmaHQ linux/auditd rules](https://github.com/SigmaHQ/sigma/tree/master/rules/linux/auditd). Audit events are emitted with raw audit fields (`type`, `key`, `exe`, `comm`, `a0`, `a1`, `name`, `syscall`, ...) for direct compatibility with the upstream rule set.
-
-| Source | Mode | Example Detections |
-|---|---|---|
-| **audit.log** | Real-time tail or batch file | Suspicious C2 commands, password policy discovery, ASLR disable, audio capture, system info discovery |
-
-## Requirements
-
-- A Linux kernel **with BTF** (`CONFIG_DEBUG_INFO_BTF=y`), 5.8 or newer. Check that `/sys/kernel/btf/vmlinux` exists.
-  The BPF programs use CO-RE and need the kernel's BTF type information. Without it Aurora cannot start any eBPF
-  monitor and exits with `kernel too old or BTF disabled ... no BTF found`.
-  - The kernel version alone does not decide this: it depends on how the distribution built the kernel.
-  - Tested: Ubuntu 20.04 with the 5.11, 5.13 and 5.15 HWE kernels (work). Ubuntu 20.04 with the 5.8 HWE and
-    5.10 OEM kernels (no BTF, fail at startup).
-  - Not tested: 5.9, 5.12, 5.14, 5.16 and arm64 hardware.
-  - BPF ring buffer (5.8+) is used for event delivery; the perf buffer fallback for 5.2 to 5.7 is untested.
-- Root privileges (or `CAP_BPF` + `CAP_PERFMON` + `CAP_SYS_PTRACE`)
-- Go 1.24+ (build only)
-- clang + libbpf headers (BPF compilation only)
+- **Sigma rules in real time.** Runs the SigmaHQ `rules/linux` folder as is: process, file and network rules.
+- **auditd rules without auditd.** Aurora builds auditd-style records from eBPF, so the SigmaHQ `linux/auditd` rules work without installing or configuring auditd.
+- **File watches that are hard to evade.** Watches follow the file itself, not its path. Symlinks, hard links and respelled paths don't get around them.
+- **IOC matching** against bundled filename and C2 lists, or your own.
+- **Anti-tamper.** Alerts when someone kills, debugs or blinds Aurora, and can block those attempts.
+- **Optional syslog and journald input** for the SigmaHQ `linux/builtin` rules.
 
 ## Quick Start
 
-### Build
+Download a package for your architecture from the [releases page](https://github.com/Nextron-Labs/aurora-linux/releases) and run Aurora in the foreground. The package includes a snapshot of the SigmaHQ Linux rules.
 
 ```bash
-# On a Linux host with clang and bpftool installed:
-
-# 1. Generate vmlinux.h (one-time)
-bpftool btf dump file /sys/kernel/btf/vmlinux format c \
-    > lib/provider/ebpf/bpf/vmlinux.h
-
-# 2. Compile BPF C programs → Go bindings
-go generate ./lib/provider/ebpf/
-
-# 3. Build the binary
-go build -o aurora ./cmd/aurora/
-
-# 4. Build `aurora-util` (maintenance + debugging, optional)
-go build -o aurora-util ./cmd/aurora-util/
+tar xzf aurora-linux-vX.Y.Z-linux-amd64.tar.gz
+cd aurora-linux-vX.Y.Z-linux-amd64
+sudo ./aurora --rules ./sigma-rules/linux --json
 ```
 
-Or use Make targets:
+To install it as a systemd service:
 
 ```bash
-make build
-make test
-make vet
+sudo ./scripts/install-service.sh
 ```
 
-Linux note:
-- `make build` auto-runs eBPF code generation when generated bindings are missing.
-- Required tools on Linux: `bpftool` and `clang`.
-- If you want VCS metadata in binaries, override `BUILDVCS=true`:
-  - `make build BUILDVCS=true`
+The service runs from `/opt/aurora-linux` and writes alerts to `/var/log/aurora-linux/aurora.log`. See [Installation](docs/installation.md) for building from source, offline installs and updates.
 
-### Run
+## Requirements
 
-```bash
-# Point at the Linux Sigma root directory (subfolders are loaded recursively)
-sudo ./aurora --rules /path/to/sigma/rules/linux --json
+- Linux 5.8 or newer, x86-64 or arm64, built with BTF (`CONFIG_DEBUG_INFO_BTF=y`): check that `/sys/kernel/btf/vmlinux` exists
+- Root privileges
+- For the service: systemd on Ubuntu/Debian, RHEL/Fedora or Arch
 
-# With auditd log ingestion for real-time audit-based detection
-sudo ./aurora --rules /path/to/sigma/rules/linux --audit-log /var/log/audit/audit.log --json
-```
+The kernel version alone doesn't tell whether BTF is there; that depends on how the distribution built the kernel. Ubuntu 20.04's 5.8 HWE and 5.10 OEM kernels, for example, have no BTF. Without it no eBPF monitor can load, and Aurora exits at startup with `kernel too old or BTF disabled ... no BTF found`.
 
-`--rules` is required. Aurora validates rule directories at startup and exits
-with an actionable error if the paths are missing or invalid. Unsupported or
-unmapped rules are skipped; startup only fails when zero rules are loadable.
+Newer kernels get the strongest protection (x86-64 5.17+, arm64 6.0+). On older kernels Aurora falls back to weaker monitoring and logs a warning. See [Kernel support](docs/detection.md#kernel-support), which also lists the tested kernels.
 
-For more readable terminal output, pretty-print JSON with `jq`:
+## What It Detects
 
-```bash
-sudo ./aurora --rules ~/sigma/rules/linux/ --json --min-level medium 2>&1 | jq .
-```
+| Source | Example detections |
+|---|---|
+| Process creation | Reverse shells, base64 decoding, web shell child processes |
+| File creation | Cron persistence, sudoers changes, downloads to `/tmp` |
+| Network connections | Reverse shells, malware callback ports |
+| BPF program loading | eBPF rootkits |
+| auditd-style records | Config tampering, `ld.so.preload`, kernel module loading, disabled firewalls |
+| Syslog and journald (optional) | SSH and FTP errors, crontab changes, shell history tricks |
 
-### Deploy as a Service
+Each source and its fields are described in [Detection](docs/detection.md).
 
-```bash
-sudo cp aurora /opt/aurora-linux/
-sudo cp deploy/aurora.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable aurora
-sudo systemctl start aurora
-```
+## Example Alert
 
-Aurora automatically loads bundled IOC files from `resources/iocs/` next to the binary (for packaged installs: `/opt/aurora-linux/resources/iocs/`). Override with `--filename-iocs` and `--c2-iocs` when needed.
-
-### Automated Install (Recommended)
-
-```bash
-# From a source checkout:
-sudo ./scripts/install-service.sh \
-  --aurora-binary ./aurora \
-  --aurora-util-binary ./aurora-util
-
-# From an extracted release package under /opt/aurora-linux:
-sudo /opt/aurora-linux/scripts/install-service.sh
-```
-
-Supported distro families:
-- Ubuntu/Debian
-- RHEL/Fedora
-- Arch
-
-The installer:
-- installs distro dependencies (`systemd`, `cron/cronie`, `curl`, `tar`, certificates)
-- installs binaries and service files under `/opt/aurora-linux`
-- installs bundled IOC files under `/opt/aurora-linux/resources/iocs`
-- installs `/etc/systemd/system/aurora.service`
-- updates Sigma signatures (unless `--skip-signature-update`)
-- enables and starts `aurora`
-
-## Aurora Utility (`aurora-util`)
-
-`aurora-util` is the companion utility for both operations and debugging workflows.
-
-### Maintenance and Upgrade
-
-```bash
-# Refresh Sigma Linux rules from SigmaHQ releases
-sudo ./aurora-util update-signatures
-
-# Upgrade aurora from Aurora-Linux GitHub releases
-sudo ./aurora-util upgrade-aurora
-```
-
-### Debugging and Profiling
-
-```bash
-# Collect CPU (30s) + heap profiles from a running aurora instance
-sudo ./aurora-util collect-profile --pprof-url http://127.0.0.1:6060 --output-dir /tmp/aurora-profiles
-```
-
-Enable pprof on the running agent (disabled by default):
-
-```bash
-sudo ./aurora --rules /path/to/sigma/rules/linux --json --pprof-listen 127.0.0.1:6060
-```
-
-### Scheduled Maintenance (Cron)
-
-Install nightly maintenance (update signatures + restart service):
-
-```bash
-# From source checkout:
-sudo ./scripts/install-maintenance-cron.sh --schedule "17 3 * * *"
-
-# Or from installed package path:
-sudo /opt/aurora-linux/scripts/install-maintenance-cron.sh --schedule "17 3 * * *"
-```
-
-Enable weekly binary upgrade in the same job:
-
-```bash
-sudo ./scripts/install-maintenance-cron.sh \
-  --schedule "17 3 * * *" \
-  --enable-binary-upgrade
-```
-
-Installed files:
-- `/etc/cron.d/aurora-maintenance`
-- `/opt/aurora-linux/bin/aurora-maintenance.sh`
-- `/var/log/aurora-linux/maintenance.log`
-
-### Config Templates
-
-Templates shipped for operations customization:
-- `/opt/aurora-linux/config/aurora.env.example`
-- `/opt/aurora-linux/deploy/templates/rsyslog-aurora.conf.example`
-- `/opt/aurora-linux/deploy/templates/aurora-maintenance.cron.example`
-
-Use these to tune Aurora flags and set remote log forwarding.
-
-## Example Output
-
-When a Sigma rule matches, Aurora Linux emits a structured alert:
+Abridged JSON output for the SigmaHQ rule "Decode Base64 Encoded Text":
 
 ```json
 {
   "level": "info",
   "message": "Sigma match",
-  "sigma_rule": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "sigma_title": "Decode Base64 Encoded Text",
-  "sigma_match_fields": ["CommandLine", "Image"],
-  "sigma_match_details": {
-    "CommandLine": ["base64 -d"],
-    "Image": ["base64"]
-  },
-  "sigma_match_strings": ["'base64 -d' in CommandLine", "'base64' in Image"],
-  "rule_id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
-  "rule_title": "Decode Base64 Encoded Text",
   "rule_level": "low",
-  "rule_author": "Florian Roth",
-  "rule_description": "Detects decoding with base64 utility",
-  "rule_references": ["https://github.com/SigmaHQ/sigma"],
-  "rule_path": "/path/to/sigma/rules/linux/process_creation/proc_creation_lnx_base64_decode.yml",
+  "sigma_match_strings": ["'-d' in CommandLine", "'/base64' in Image"],
   "Image": "/usr/bin/base64",
   "CommandLine": "base64 -d /tmp/encoded_payload.b64",
-  "ParentImage": "/bin/bash",
+  "ParentImage": "/usr/bin/bash",
   "User": "root",
-  "ProcessId": "8421",
-  "timestamp": "2026-02-11T12:00:00.000000000Z"
+  "timestamp": "2026-11-30T12:00:00.018417Z"
 }
 ```
 
+Full alerts also carry the rule's metadata and every event field. See [Alert format](docs/configuration.md#alert-format).
+
 ## Configuration
 
-| Flag | Default | Description |
-|---|---|---|
-| `-c, --config` | off | Load options from a YAML file (CLI flags override config values) |
-| `--rules` | (required) | Sigma rule directories (repeatable, scanned recursively) |
-| `--filename-iocs` | `resources/iocs/filename-iocs.txt` near binary | Filename IOC file (`REGEX;SCORE[;FALSE_POSITIVE_REGEX]`) |
-| `--c2-iocs` | `resources/iocs/c2-iocs.txt` near binary | C2 IOC file (domains/IPs, one per line) |
-| `-l, --logfile` | off | Output log file path |
-| `--logfile-format` | `syslog` (or `json` when `--json`) | Log file format (`syslog` or `json`) |
-| `--tcp-target` | off | Forward Sigma matches to TCP `host:port` |
-| `--tcp-format` | `syslog` (or `json` when `--json`) | TCP output format (`syslog` or `json`) |
-| `--udp-target` | off | Forward Sigma matches to UDP `host:port` |
-| `--udp-format` | `syslog` (or `json` when `--json`) | UDP output format (`syslog` or `json`) |
-| `--no-stdout` | off | Disable match output (Sigma + IOC) to stdout |
-| `--process-exclude` | off | Exclude events with matching process fields (substring match) |
-| `--trace` | off | Very-verbose event tracing (logs each observed eBPF event) |
-| `--low-prio` | off | Lower process priority via `nice` |
-| `--json` | off | JSON output format |
-| `--ringbuf-size` | 2048 | Ring buffer size in pages (informational only; runtime tuning planned) |
-| `--correlation-cache` | 16384 | Parent process LRU cache entries |
-| `--throttle-rate` | 1.0 | Max Sigma matches per rule per second (`0` disables throttling) |
-| `--throttle-burst` | 5 | Burst allowance per rule (used when throttling is enabled) |
-| `--min-level` | info | Load only rules at or above this Sigma level (`info`, `low`, `medium`, `high`, `critical`) |
-| `--stats-interval` | 60 | Stats logging interval (seconds, 0=off) |
-| `--sigma-no-collapse-ws` | on | Disable Sigma whitespace collapsing during matching (default, reduces allocation churn; stricter matching) |
-| `--audit-log` | off | Paths to auditd log files (repeatable; enables audit provider with real-time tailing) |
-| `--pprof-listen` | off | Enable local pprof endpoint on loopback `host:port` (for on-demand profiling) |
-| `-v, --verbose` | off | Debug-level logging |
+The most common options:
 
-Operational notes:
-- If `--logfile` is set and cannot be opened safely, startup fails.
-- `--logfile-format`, `--tcp-format`, and `--udp-format` only accept `syslog` or `json`.
-- `--no-stdout` requires at least one enabled sink (`--logfile`, `--tcp-target`, or `--udp-target`).
-- IOC parsers skip malformed lines with warnings.
-- If default IOC files are unavailable, Aurora logs a warning and continues without that IOC source.
-- If `--filename-iocs` or `--c2-iocs` is explicitly set and cannot be read, startup fails.
-- Text and JSON alert logs preserve reserved Sigma metadata fields and redact common secret/token patterns in logged fields.
-- `--min-level medium` loads only `medium`, `high`, and `critical` rules during startup.
-- `--sigma-no-collapse-ws` is enabled by default to reduce long-run memory/CPU churn from Sigma whitespace normalization.
-- If you need legacy Sigma whitespace normalization semantics for compatibility testing, set `--sigma-no-collapse-ws=false`.
-- `--pprof-listen` accepts loopback hosts only (`localhost`, `127.0.0.1`, `::1`).
-
-Example YAML config:
-
-```yaml
-rules:
-  - /opt/sigma/rules/linux
-filename-iocs: /opt/aurora-linux/resources/iocs/filename-iocs.txt
-c2-iocs: /opt/aurora-linux/resources/iocs/c2-iocs.txt
-audit-log:
-  - /var/log/audit/audit.log
-logfile: /var/log/aurora-linux/aurora.log
-logfile-format: syslog
-tcp-target: myserver.local:514
-tcp-format: json
-sigma-no-collapse-ws: true
-pprof-listen: 127.0.0.1:6060
-```
-
-## Architecture
-
-Aurora Linux follows a **provider → distributor → consumer** pipeline:
-
-- **Provider: eBPF** (`lib/provider/ebpf/`) -- eBPF programs attach to kernel tracepoints and deliver events via ring buffers. A userland listener reconstructs full fields from `/proc/PID/*`.
-- **Provider: Audit** (`lib/provider/audit/`) -- Reads Linux audit logs (e.g. `/var/log/audit/audit.log`), groups multi-line records by audit serial, and emits events with raw audit fields for direct SigmaHQ rule compatibility. Supports real-time tailing that follows the log across rotation and truncation; a record is emitted about a second after its last line, so that all of its lines stay together.
-- **Distributor** (`lib/distributor/`) -- Applies enrichment functions (parent process correlation via LRU cache, UID→username resolution) and routes events to consumers.
-- **Consumer** (`lib/consumer/sigma/`) -- Evaluates events against loaded Sigma rules using [go-sigma-rule-engine](https://github.com/markuskont/go-sigma-rule-engine). Includes per-rule throttling to suppress duplicate alerts.
-- **Consumer** (`lib/consumer/ioc/`) -- Evaluates events against bundled IOC files (`filename-iocs.txt`, `c2-iocs.txt`) and emits IOC match alerts.
-
-### Sigma Field Coverage
-
-**eBPF provider** (Sysmon-compatible fields):
-
-| Category | Sigma Fields Covered | Rule Coverage |
-|---|---|---|
-| `process_creation` | Image, CommandLine, ParentImage, ParentCommandLine, User, LogonId, CurrentDirectory | 119/119 rules (100%) |
-| `file_event` | TargetFilename, Image, FileAction | 8/8 rules (100%) |
-| `file_create_time` | TargetFilename, Image, NewAccessTime, NewModificationTime | timestomping detection |
-| `network_connection` | Image, DestinationIp, DestinationPort, Initiated | 2/5 rules (40%) -- remaining 3 need DNS correlation |
-| `bpf_event` | Image, User, ProcessId, BpfCommand, BpfProgramType, BpfProgramId, BpfProgramName, EventID | Sigma rules matching on `bpf()` syscall fields |
-
-**Audit provider** (raw audit fields):
-
-| Category | Sigma Fields Covered |
+| Flag | What it does |
 |---|---|
-| `linux/auditd` | type, syscall, key, exe, comm, a0-aN, name, nametype, cwd, proctitle, pid, ppid, uid, auid, SYSCALL, UID, AUID, and all other raw audit fields |
+| `--rules <dir>` | Sigma rule folder, searched recursively (required, repeatable) |
+| `--json` | JSON output instead of text |
+| `-l, --logfile <path>` | Also write alerts to a file |
+| `--tcp-target`, `--udp-target` | Send alerts to a `host:port` |
+| `--min-level <level>` | Load only rules at or above this level, e.g. `medium` |
+| `--syslog-log <file>`, `--syslog-journal` | Add syslog or journald input |
+| `--tamper-protection` | `detect` (default), `enforce` or `off` |
+| `-c, --config <file>` | Read options from a YAML file |
 
-## Project Structure
+All flags are listed in [Configuration](docs/configuration.md). The service reads its options from `/opt/aurora-linux/config/aurora.env`.
 
+## Anti-Tamper Protection
+
+Attackers often try to stop or blind security tools first. In the default `detect` mode, Aurora raises an alert when someone:
+
+- sends it a signal, attaches a debugger or changes its cgroup limits
+- reaches for its eBPF programs or loads foreign tracing programs
+- floods the kernel to make it drop events
+
+Every 30 seconds a self-test checks that each sensor still reports. If Aurora is killed anyway, the next start raises an alert and, for a kill signal, names the sender.
+
+`--tamper-protection enforce` also blocks these actions. It blocks other tracing eBPF tools (bpftrace, Falco, ...) as well, so test it before you roll it out. Details: [Anti-tamper](docs/anti-tamper.md).
+
+## Updates
+
+```bash
+sudo /opt/aurora-linux/aurora-util update-signatures   # latest SigmaHQ rules
+sudo /opt/aurora-linux/aurora-util upgrade-aurora      # latest Aurora binary
+sudo systemctl restart aurora
 ```
-aurora-linux/
-├── cmd/aurora/                CLI entry point (cobra)
-├── cmd/aurora-util/           Utility CLI for maintenance and debugging workflows
-├── scripts/                   Install + maintenance automation
-├── lib/
-│   ├── provider/ebpf/         eBPF listener + BPF C programs
-│   ├── provider/audit/        Auditd log provider (real-time + batch)
-│   ├── provider/replay/       JSONL replay provider (for CI)
-│   ├── distributor/           Event routing + enrichment
-│   ├── enrichment/            DataFieldsMap, correlator cache
-│   ├── consumer/sigma/        Sigma rule evaluation
-│   ├── consumer/ioc/          IOC evaluation (filename + C2)
-│   └── logging/               JSON + text formatters
-├── resources/iocs/            Bundled IOC files for runtime matching
-├── resources/log-sources/     Legacy Sigma category→provider mapping files (not consumed by runtime)
-├── deploy/                    systemd + template configs
-└── docs/                      Design plan + developer guide
-```
+
+A cron job can do this every night, see [Installation](docs/installation.md#scheduled-maintenance).
+
+## Known Limitations
+
+- About 6% of the SigmaHQ Linux rules don't load (some rule constructs aren't supported yet). Aurora reports them at startup.
+- A rule of the form `selection and not filter` doesn't fire when the event lacks the filter field.
+- No DNS correlation yet, so rules and IOCs that need the destination hostname can't match.
+- Not yet verified: most kernels from 5.8 to 5.16 (Ubuntu 20.04's 5.11, 5.13 and 5.15 work), arm64 on real hardware, and long-running operation.
+
+## Presentation
+
+The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
+
+[![Title slide of the Aurora Linux v0.2.0 presentation](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
 
 ## Documentation
 
-- **[Developer Guide](docs/DEVELOPER.md)** -- Codebase walkthrough, design decisions, what works, what needs work. Start here if you're contributing.
-- **[Technical Design Plan](docs/plan_aurora_linux_ebpf_sigma.md)** -- Full technical specification with BPF struct definitions, field mapping tables, worked examples, and performance analysis.
-
-## Development
-
-```bash
-# Build (compiles on macOS via stubs, runs on Linux only)
-go build ./...
-
-# Run tests (field mapping, enrichment, correlator)
-go test ./...
-
-# Lint
-go vet ./...
-```
+- [Installation](docs/installation.md): packages, building from source, the service, updates
+- [Configuration](docs/configuration.md): all flags, the config file, alert format
+- [Detection](docs/detection.md): event sources, auditd-style records, IOCs, syslog, kernel support
+- [Anti-tamper](docs/anti-tamper.md): what is detected and blocked, and the limits
+- [Developer guide](docs/DEVELOPER.md): code structure, design decisions, testing
+- [Release notes](docs/releases/)
 
 ## License
 
