@@ -8,38 +8,7 @@ It attaches eBPF programs to kernel tracepoints (process exec, file creation, ne
 
 Authors: Florian Roth, Pierre-Henri Pezier. Sponsored by Nextron Systems.
 
-```mermaid
-flowchart LR
-  subgraph KERNEL["Kernel"]
-    E1["sched_process_exec"]
-    E2["sys_enter/sys_exit_openat"]
-    E3["inet_sock_set_state"]
-    E4["sys_enter/sys_exit_bpf"]
-    E5["fentry on LSM security hooks<br/>(fallback: sys_enter_* tracepoints)"]
-  end
-
-  subgraph USER["User Space"]
-    L["eBPF Listener"]
-    SY["Syslog / journald (optional)"]
-    AU["auditd log (optional, legacy)"]
-    C["Enrichment + Correlation"]
-    S["Sigma Engine"]
-    I["IOC Matching"]
-  end
-
-  E1 --> L
-  E2 --> L
-  E3 --> L
-  E4 --> L
-  E5 --> L
-  L -->|ring buffers| C
-  SY --> C
-  AU -->|audit.log tail| C
-  C -->|LRU parent cache| S
-  C --> I
-  S -->|JSON/text alerts| A["Alert Output"]
-  I --> A
-```
+![Aurora Linux architecture: eBPF programs in the kernel feed the eBPF listener and the audit records provider; with the optional syslog reader they pass through enrichment to the Sigma engine and the IOC matcher, whose alerts go to stdout, a log file or TCP/UDP](docs/aurora-architecture.png)
 
 ## What It Detects
 
