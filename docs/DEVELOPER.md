@@ -2,8 +2,9 @@
 
 This document is written for an LLM or developer picking up this codebase.
 It explains what Aurora Linux is, how the code is organized, what design
-decisions were made (and why), what currently works, and what remains to be
-done. Read this before touching any source file.
+decisions were made (and why), how it is tested, and what remains to be
+done. Read this before touching any source file. User-facing behavior (flags,
+event types, deployment) is documented in the [README](../README.md).
 
 ---
 
@@ -12,18 +13,26 @@ done. Read this before touching any source file.
 Aurora Linux is a standalone, open-source Linux telemetry and detection
 agent. It:
 
-1. Collects system telemetry in real time via **eBPF** tracepoints in the kernel.
-2. Normalizes each event into a flat key-value schema that Sigma rules understand.
-3. Evaluates events against **Sigma rules** and emits alerts on match.
+1. Collects system telemetry in real time via **eBPF** (tracepoints, and
+   fentry programs on the kernel's LSM security hooks).
+2. Normalizes each event into a flat key-value schema that Sigma rules
+   understand: Sysmon-style fields (`Image`, `CommandLine`, ...) and
+   auditd-style records (`type`, `SYSCALL`, `exe`, `a0`, ...).
+3. Evaluates events against **Sigma rules** and IOC lists and emits alerts on
+   match.
+4. Protects itself against being stopped or blinded (anti-tamper).
+
+Optional inputs are syslog files / journald and a real auditd log.
 
 It is inspired by the Windows-based Aurora agent (which uses ETW + Sigma) but
 shares **zero code** with it. This is an entirely separate Go codebase.
 
 ### Target environment
 
-- Linux kernel 5.8+ recommended (5.2+ with degraded support).
+- Linux kernel 5.8+ with BTF (`/sys/kernel/btf/vmlinux`). See the README's
+  kernel support matrix for what changes between 5.8 and 5.17+.
 - Runs as root (or with CAP_BPF + CAP_PERFMON + CAP_SYS_PTRACE).
-- Deployed as a systemd service.
+- Deployed as a systemd service (`deploy/aurora.service`).
 
 ---
 
@@ -32,54 +41,53 @@ shares **zero code** with it. This is an entirely separate Go codebase.
 ```
 aurora-linux/
 ├── cmd/aurora/                  CLI entry point
-│   ├── main.go                  Cobra root command, flag definitions
+│   ├── main.go                  Cobra root command, flag definitions, config overrides
 │   └── agent/
 │       ├── agent.go             Agent lifecycle: init → collect → shutdown
-│       ├── parameters.go        Configuration struct + defaults
+│       ├── parameters.go        Configuration struct, defaults, DefaultVersion
+│       ├── config.go            YAML config file (--config)
 │       ├── validate.go          Startup parameter validation (user-facing errors)
-│       └── *_test.go            Agent lifecycle + validation tests
-├── cmd/aurora-util/             Update utility (GitHub release fetch/update helpers)
-│   ├── main.go                  Update/install helper commands
-│   └── main_test.go
+│       ├── output_format.go     syslog/json format resolution
+│       ├── output_sinks.go      log file, TCP and UDP sinks
+│       └── tamper.go            Anti-tamper: alerts, canary loop, event-loss checks
+├── cmd/aurora-util/             update-signatures, upgrade-aurora, collect-profile
 ├── lib/
 │   ├── provider/
 │   │   ├── provider.go          EventProvider + Event interfaces
 │   │   ├── ebpf/                eBPF provider (the main telemetry source)
-│   │   │   ├── bpf/             BPF C programs (compiled with bpf2go)
-│   │   │   │   ├── exec_monitor.c   process creation tracepoint
-│   │   │   │   ├── file_monitor.c   file creation tracepoints (openat)
-│   │   │   │   └── net_monitor.c    network connection tracepoint
+│   │   │   ├── bpf/             BPF C programs (compiled with bpf2go, see generate.go)
+│   │   │   │   ├── exec_monitor.c, exec_exe.c      process creation (+ argv, exe path)
+│   │   │   │   ├── file_monitor.c                  file creation (openat with O_CREAT)
+│   │   │   │   ├── net_monitor.c                   TCP state changes
+│   │   │   │   ├── bpf_monitor.c                   bpf() syscall
+│   │   │   │   ├── audit_hooks.c, syscall_hooks.c  auditd records from LSM hooks / syscall entries
+│   │   │   │   ├── audit_monitor.c                 auditd records from syscall tracepoints (fallback)
+│   │   │   │   ├── tamper_hooks.c, tamper_monitor.c, tamper_lsm.c, whoami.c   anti-tamper
+│   │   │   │   ├── filetime_monitor.c              not built or used (see section 10)
+│   │   │   │   └── include/                        vendored libbpf headers
 │   │   │   ├── generate.go      //go:generate directives for bpf2go
-│   │   │   ├── bpf_stubs.go    Non-Linux stubs (build tag: !linux)
-│   │   │   ├── listener.go      eBPF Listener: load, attach, read ring buffers
-│   │   │   ├── event.go         ebpfEvent struct (implements provider.Event)
-│   │   │   ├── fieldmap.go      Builds DataFieldsMap for each event type
-│   │   │   ├── fieldmap_test.go Unit tests for field mapping
+│   │   │   ├── bpf_stubs.go     Non-Linux stubs (build tag: !linux)
+│   │   │   ├── listener.go      Listener: load, attach, read ring buffers (Sysmon-style events)
+│   │   │   ├── listener_audit.go  Security-hook and audit-tracepoint loading, hook coverage
+│   │   │   ├── audit*.go        auditd record synthesis and the built-in watch list
+│   │   │   ├── tamper*.go       anti-tamper sensors, canary, BPF inventory scan
+│   │   │   ├── fieldmap.go      Builds DataFieldsMap for each Sysmon-style event type
+│   │   │   ├── identity.go      exe/auid cache validated against process start time
 │   │   │   ├── procfs.go        /proc/PID/* helpers
 │   │   │   └── usercache.go     UID→username LRU cache
-│   │   └── replay/
-│   │       ├── replay.go        JSONL replay provider (for CI without BPF)
-│   │       └── replay_test.go   Replay parsing/filtering/close tests
-│   ├── distributor/
-│   │   ├── distributor.go       Event routing + enrichment dispatch
-│   │   ├── enrichments.go       Linux-specific enrichment registrations
-│   │   └── *_test.go            Concurrency + enrichment tests
-│   ├── enrichment/
-│   │   ├── enricher.go          DataFields, DataFieldsMap, EventEnricher
-│   │   ├── enricher_test.go
-│   │   ├── correlator.go        LRU parent-process correlation cache
-│   │   └── correlator_test.go
-│   ├── consumer/sigma/
-│   │   ├── sigmaconsumer.go     Sigma rule loading + evaluation + throttling
-│   │   ├── loadrules.go         YAML file helpers
-│   │   └── sigmaconsumer_test.go
-│   └── logging/
-│       ├── jsonformatter.go     JSON log output (for SIEM ingestion)
-│       ├── textformatter.go     Human-readable log output
-│       └── textformatter_test.go
-├── resources/log-sources/
-│   ├── ebpf-log-sources.yml             Service→provider source mapping
-│   └── ebpf-log-source-mappings.yml     Sigma category→service mapping
+│   │   ├── audit/               auditd log provider (--audit-mode auditd/both)
+│   │   ├── syslog/              syslog file + journald provider (--syslog-log/--syslog-journal)
+│   │   └── replay/              JSONL replay provider (tests without BPF)
+│   ├── distributor/             Event routing + enrichment dispatch (+ replay pipeline tests)
+│   ├── enrichment/              DataFieldsMap, EventEnricher, LRU process correlator
+│   ├── consumer/
+│   │   ├── sigma/               Sigma rule loading, logsource routing, matching, throttling, match evidence
+│   │   └── ioc/                 Filename and C2 IOC matching
+│   └── logging/                 JSON, syslog and text formatters
+├── third_party/go-sigma-rule-engine/   Patched copy of the Sigma engine (Apache-2.0)
+├── resources/
+│   ├── iocs/                    Bundled filename and C2 IOC files
+│   └── log-sources/             Early category→source mapping files (not used by the code)
 ├── deploy/
 │   ├── aurora.service           systemd unit file
 │   ├── aurora.env               default runtime env vars
@@ -88,9 +96,12 @@ aurora-linux/
 │   ├── build-package.sh         release package assembly
 │   ├── install-service.sh       cross-distro service install script
 │   └── install-maintenance-cron.sh  cron maintenance installer
+├── skills/aurora-instance-ops/  Agent skill for installing and operating Aurora
 ├── docs/
-│   ├── plan_aurora_linux_ebpf_sigma.md  Full technical design document (1900+ lines)
-│   └── DEVELOPER.md             This file
+│   ├── DEVELOPER.md             This file
+│   └── releases/                Release notes, one file per tag
+├── .github/workflows/           package-ci.yml (lint, test, package), package-release.yml
+├── Makefile
 ├── go.mod
 └── go.sum
 ```
@@ -100,39 +111,49 @@ aurora-linux/
 ## 3. Data Flow (Event Pipeline)
 
 ```
-KERNEL SPACE                                USER SPACE
+KERNEL SPACE                                 USER SPACE
 
-┌────────────────────┐
-│ BPF: sched_process │──┐
-│      _exec         │  │
-├────────────────────┤  │  ┌──────────┐   ┌────────────┐   ┌───────────┐
-│ BPF: sys_{enter,   │──┼─▶│ Listener │──▶│Distributor │──▶│  Sigma    │──▶ log output
-│    exit}_openat    │  │  │(listener │   │(distributor│   │ Consumer  │   (JSON/text)
-├────────────────────┤  │  │  .go)    │   │  .go)      │   │(sigma-    │
-│ BPF: inet_sock_    │──┘  │          │   │            │   │ consumer  │
-│    set_state       │     │ Ring     │   │ Enrich +   │   │  .go)     │
-└────────────────────┘     │ buffers  │   │ correlate  │   │           │
-                           └──────────┘   └────────────┘   └───────────┘
+┌─────────────────────────────┐
+│ tracepoints: sched_process_ │──┐
+│ exec, openat, inet_sock_    │  │
+│ set_state, bpf              │  │  ┌──────────┐   ┌─────────────┐   ┌─────────────┐
+├─────────────────────────────┤  ├─▶│ Listener │──▶│ Distributor │──▶│ Sigma + IOC │──▶ alerts (stdout,
+│ fentry: LSM security hooks, │  │  │ (ring    │   │ (enrich +   │   │ consumers   │    file, TCP/UDP)
+│ per-ABI syscall entries     │──┘  │ buffers) │   │  correlate) │   │             │
+│ (fallback: sys_enter_*)     │     └──────────┘   └─────────────┘   └─────────────┘
+└─────────────────────────────┘                          ▲
+                                 syslog files, journald, ┘
+                                 auditd log (optional)
 ```
+
+The anti-tamper sensors use their own ring buffer; their alerts are logged by
+`cmd/aurora/agent/tamper.go` and do not pass through the consumers.
 
 ### Step by step:
 
-1. **BPF program** fires on a kernel tracepoint, populates a small struct
+1. **BPF program** fires on a kernel hook, populates a small struct
    (~64-300 bytes), submits it to a BPF ring buffer.
-2. **Listener** (`listener.go`) has a goroutine per ring buffer. It reads
-   the raw bytes, parses them into a Go struct (`bpfExecEvent` /
-   `bpfFileEvent` / `bpfNetEvent`), then **reconstructs** rich fields by
-   reading `/proc/PID/*` (exe, cmdline, cwd, loginuid) and looking up
-   the UID→username cache.
+2. **Listener** (`listener.go`, `listener_audit.go`) has a goroutine per ring
+   buffer. It parses the raw bytes into a Go struct (`bpfExecEvent`,
+   `bpfFileEvent`, `bpfNetEvent`, `bpfBpfEvent`, `bpfHookEvent`,
+   `bpfAuditEvent`), then **reconstructs** rich fields from `/proc/PID/*`
+   (exe, cmdline, cwd, loginuid) and the UID→username cache. Exec events also
+   carry argv and the exe path captured in-kernel, so short-lived processes do
+   not depend on `/proc`.
 3. The listener builds a `DataFieldsMap` with Sigma-compatible field names
-   (e.g., `"Image"`, `"CommandLine"`, `"TargetFilename"`, `"DestinationIp"`)
-   and wraps it in an `ebpfEvent` implementing `provider.Event`.
-4. **Distributor** receives the event, applies registered **enrichment
-   functions** (parent process correlation from the LRU cache), then
-   forwards to all consumers.
-5. **SigmaConsumer** wraps the event in a `sigmaEventWrapper` (which
-   implements the `Select(key)` and `Keywords()` interfaces) and calls
-   `ruleset.EvalAll()`. On match, it logs the alert.
+   (e.g., `"Image"`, `"CommandLine"`, `"TargetFilename"`, `"DestinationIp"`,
+   or raw auditd fields for audit records) and wraps it in an `ebpfEvent`
+   implementing `provider.Event`.
+4. The agent drops events matching `--process-exclude` and canary events, then
+   hands the rest to the **Distributor**, which applies registered
+   **enrichment functions** (parent process fields and the image of
+   file/network events from the LRU correlator) and forwards the event to
+   all consumers.
+5. **SigmaConsumer** routes the event to the rules whose logsource fits
+   (category from the Event ID, service from `Services()`), wraps it in a
+   `sigmaEventWrapper` (which implements `Select(key)` and `Keywords()`) and
+   evaluates those rules. On match, it logs the alert with match evidence.
+   **IOC consumer** checks the same event against the IOC lists.
 
 ---
 
@@ -142,7 +163,7 @@ KERNEL SPACE                                USER SPACE
 
 ```go
 type Event interface {
-    ID() EventIdentifier       // {ProviderName: "LinuxEBPF", EventID: 1|3|11}
+    ID() EventIdentifier       // {ProviderName: "LinuxEBPF", EventID: 1|3|11|100|200}, see section 5
     Process() uint32           // PID
     Source() string            // "LinuxEBPF:ProcessExec" etc.
     Time() time.Time
@@ -152,6 +173,9 @@ type Event interface {
 
 Every event in the pipeline implements this. The `enrichment.DataFields`
 embedding gives access to `Value("Image")`, `Value("CommandLine")`, etc.
+Events may also implement `sigma.ServiceProvider` (`Services() []string`, used
+for logsource routing) and `sigma.KeywordProvider` (narrows keyword matching,
+e.g. to a syslog line's message).
 
 ### provider.EventProvider (lib/provider/provider.go)
 
@@ -167,8 +191,10 @@ type EventProvider interface {
 }
 ```
 
-Currently there are two providers:
+Providers:
 - `ebpf.Listener` -- real eBPF telemetry (Linux only)
+- `audit.AuditProvider` -- auditd log files (`--audit-mode auditd` or `both`)
+- `syslog.Provider` -- syslog files and journald (optional)
 - `replay.ReplayProvider` -- reads JSONL files (any OS, for testing)
 
 ### distributor.EventConsumer (lib/distributor/distributor.go)
@@ -182,7 +208,7 @@ type EventConsumer interface {
 }
 ```
 
-Currently there is one consumer: `sigma.SigmaConsumer`.
+Consumers: `sigma.SigmaConsumer` and `ioc.Consumer`.
 
 ### enrichment.DataFieldsMap (lib/enrichment/enricher.go)
 
@@ -193,16 +219,36 @@ Methods: `Value(key)`, `ForEach(fn)`, `AddField(key, value)`, `RenameField(old, 
 
 ## 5. Event Types and Field Mappings
 
+| Event ID | Provider / source string | Origin | Sigma logsource it serves |
+|---|---|---|---|
+| 1 | `LinuxEBPF:ProcessExec` | `tracepoint/sched/sched_process_exec` | category `process_creation` |
+| 3 | `LinuxEBPF:NetConnect` | `tracepoint/sock/inet_sock_set_state` | category `network_connection` |
+| 11 | `LinuxEBPF:FileCreate` | `tracepoint/syscalls/sys_{enter,exit}_openat` | category `file_event` |
+| 100 | `LinuxEBPF:BpfEvent` | `tracepoint/syscalls/sys_{enter,exit}_bpf` | none (only rules without a category see it) |
+| 200 | `LinuxEBPF:Audit` | LSM security hooks, per-ABI syscall entries, exec, syscall tracepoints (fallback) | service `auditd` |
+| 0 | `LinuxAudit:Auditd` | auditd log file (`lib/provider/audit`) | service `auditd` |
+| 300 | `LinuxSyslog:Syslog` | syslog files, journald (`lib/provider/syslog`) | service `syslog` plus per-program services (`sshd`, `cron`, `auth`, ...) |
+
+Event ID 2 (file creation time change) is **not implemented**:
+`bpf/filetime_monitor.c` exists but has no `go:generate` directive, loader or
+field mapping. `utimensat` on watched files is reported as an auditd-style
+`PATH` record instead.
+
+Category routing lives in `eventCategory()` (`lib/consumer/sigma/sigmaconsumer.go`);
+service routing uses `Services()`. Rules whose product is not `linux`, or whose
+service Aurora does not collect, are excluded at startup (`rule_coverage.go`).
+The field-level details of Event IDs 200, 0 and 300 are in the README
+("Auditd-Compatible Events", "Optional: syslog / journald input").
+
 ### Event ID 1: process_creation
 
-**BPF hook**: `tracepoint/sched/sched_process_exec`
-**Source string**: `LinuxEBPF:ProcessExec`
-**Ring buffer**: `events` (8 MB default)
+**BPF hook**: `tracepoint/sched/sched_process_exec` (`exec_monitor.c`, plus `exec_exe.c` for the exe path)
+**Ring buffer**: `events` (8 MB)
 
 | Sigma Field          | Source                                        | DataFieldsMap Key      |
 |----------------------|-----------------------------------------------|------------------------|
-| `Image`              | `/proc/PID/exe`; fallback: BPF `filename`     | `"Image"`              |
-| `CommandLine`        | `/proc/PID/cmdline` (NUL→space)               | `"CommandLine"`        |
+| `Image`              | exe path from `exec_exe.c`; fallback `/proc/PID/exe`, then BPF `filename` | `"Image"` |
+| `CommandLine`        | argv captured in-kernel (first 4 KiB); fallback `/proc/PID/cmdline` (NUL→space) | `"CommandLine"` |
 | `ParentImage`        | Correlator cache → `/proc/PPID/exe`           | `"ParentImage"`        |
 | `ParentCommandLine`  | Correlator cache → `/proc/PPID/cmdline`       | `"ParentCommandLine"`  |
 | `User`               | BPF uid → `os/user.LookupId()`                | `"User"`               |
@@ -214,8 +260,7 @@ Internal: `ProcessId`, `ParentProcessId`, `CommandLineTruncated`.
 ### Event ID 11: file_event
 
 **BPF hooks**: `tracepoint/syscalls/sys_enter_openat` + `sys_exit_openat` (paired)
-**Source string**: `LinuxEBPF:FileCreate`
-**Ring buffer**: `file_events` (4 MB default)
+**Ring buffer**: `file_events` (4 MB)
 
 | Sigma Field       | Source                                            | DataFieldsMap Key   |
 |--------------------|--------------------------------------------------|---------------------|
@@ -224,14 +269,15 @@ Internal: `ProcessId`, `ParentProcessId`, `CommandLineTruncated`.
 
 Internal: `User`, `ProcessId`, `FileFlags`.
 
-**Filtering**: BPF-side checks `O_CREAT` flag. Only successful opens (ret >= 0)
-are emitted. The `watched_dirs` BPF hash map allows optional path prefix filtering.
+**Filtering**: BPF-side checks the `O_CREAT` flag. Only successful opens
+(ret >= 0) are emitted. `open`, `creat` and `openat2` are not traced. The
+`watched_dirs` map in `file_monitor.c` is declared but neither populated nor
+consulted.
 
 ### Event ID 3: network_connection
 
 **BPF hook**: `tracepoint/sock/inet_sock_set_state`
-**Source string**: `LinuxEBPF:NetConnect`
-**Ring buffer**: `net_events` (4 MB default)
+**Ring buffer**: `net_events` (4 MB)
 
 | Sigma Field          | Source                                     | DataFieldsMap Key       |
 |----------------------|--------------------------------------------|-------------------------|
@@ -239,12 +285,19 @@ are emitted. The `watched_dirs` BPF hash map allows optional path prefix filteri
 | `DestinationIp`      | BPF `daddr`, formatted IPv4/IPv6           | `"DestinationIp"`       |
 | `DestinationPort`    | BPF `dport`                                | `"DestinationPort"`     |
 | `Initiated`          | BPF state transition direction             | `"Initiated"`           |
-| `DestinationHostname`| DNS correlation cache (NOT YET IMPLEMENTED)| `"DestinationHostname"` |
+| `DestinationHostname`| always empty (no DNS correlation yet)      | `"DestinationHostname"` |
 
 Internal: `SourceIp`, `SourcePort`, `User`, `ProcessId`, `Protocol`.
 
 **Direction detection**: `TCP_CLOSE→TCP_SYN_SENT` = outbound (`Initiated: "true"`),
 `TCP_SYN_RECV→TCP_ESTABLISHED` = inbound (`Initiated: "false"`).
+
+### Event ID 100: bpf_event
+
+**BPF hooks**: `tracepoint/syscalls/sys_enter_bpf` + `sys_exit_bpf` (`bpf_monitor.c`)
+
+Fields: `Image`, `User`, `ProcessId`, `BpfCommand`, `BpfProgramType`,
+`BpfProgramId` (the syscall's return value), `BpfProgramName`.
 
 ---
 
@@ -253,17 +306,19 @@ Internal: `SourceIp`, `SourcePort`, `User`, `ProcessId`, `Protocol`.
 | Package | Import Path | Purpose |
 |---------|------------|---------|
 | cilium/ebpf v0.22 | `github.com/cilium/ebpf` | Pure-Go eBPF: load BPF programs, ring buffer, maps. No CGO. |
-| go-sigma-rule-engine v0.3 | `third_party/go-sigma-rule-engine` | Sigma rule parsing and evaluation. Vendored copy of `github.com/markuskont/go-sigma-rule-engine` with a case-sensitivity patch. Apache-2.0. |
+| go-sigma-rule-engine v0.3 | `third_party/go-sigma-rule-engine` | Sigma rule parsing and evaluation. Vendored copy of `github.com/markuskont/go-sigma-rule-engine` with a case-insensitive matching patch. Apache-2.0. |
 | logrus v1.9 | `github.com/sirupsen/logrus` | Structured logging. |
 | cobra v1.10 | `github.com/spf13/cobra` | CLI framework. |
 | golang-lru/v2 v2.0 | `github.com/hashicorp/golang-lru/v2` | LRU caches (correlator + user cache). |
 | golang.org/x/time | `golang.org/x/time/rate` | Per-rule Sigma match throttling. |
+| yaml.v2 | `gopkg.in/yaml.v2` | `--config` file and Sigma rule parsing. |
+| gobwas/glob | `github.com/gobwas/glob` | Wildcard matching in the Sigma engine. |
 
 ### Important: Sigma library choice
 
-The original plan specified `github.com/NextronSystems/go-sigma/v2`, but that
-is a **private** repository. We use a vendored copy of
-`github.com/markuskont/go-sigma-rule-engine` instead (see below). Its event interface requires two methods:
+Aurora needs an open-source Sigma engine, so it uses a patched copy of
+`github.com/markuskont/go-sigma-rule-engine` in `third_party/` (see
+section 9). Its event interface requires two methods:
 
 ```go
 Select(key string) (interface{}, bool)   // key-value field lookup
@@ -292,53 +347,44 @@ go vet ./...
 
 ```bash
 # Prerequisites: clang, bpftool (for vmlinux.h); libbpf headers are vendored in lib/provider/ebpf/bpf/include
-# Generate vmlinux.h if not present:
-bpftool btf dump file /sys/kernel/btf/vmlinux format c > lib/provider/ebpf/bpf/vmlinux.h
+make bpf-generate   # writes lib/provider/ebpf/bpf/headers/vmlinux.h, then runs go generate
 
-# Generate Go bindings from BPF C sources:
+# Or by hand:
+mkdir -p lib/provider/ebpf/bpf/headers
+bpftool btf dump file /sys/kernel/btf/vmlinux format c > lib/provider/ebpf/bpf/headers/vmlinux.h
 go generate ./lib/provider/ebpf/
 
-# Build the binary:
-go build -o aurora ./cmd/aurora/
-go build -o aurora-util ./cmd/aurora-util/
+# Build the binaries (make build also runs bpf-generate when bindings are missing):
+make build
+# or: go build -o aurora ./cmd/aurora/ && go build -o aurora-util ./cmd/aurora-util/
 
 # Run (requires root or appropriate capabilities):
 sudo ./aurora --rules /path/to/sigma/rules/linux/ --json
 ```
 
-The `go generate` step produces `*_bpfel.go` and `*_bpfel.o` files. These
-should be committed so that subsequent `go build` works without clang.
+The `go generate` step produces `*_bpfel.go` and `*_bpfel.o` files
+(`syscall_hooks.c` once per architecture). They are **not committed** (see
+`.gitignore`); every Linux build, including CI, generates them first. The
+comment in `generate.go` that says otherwise is outdated.
 
 ### CLI flags
 
-```
--c, --config    YAML config file (CLI flags override config values)
---rules         Sigma rule directories (repeatable, required)
--l, --logfile   Output log file path
---logfile-format Log file format (syslog/json)
---tcp-target     Forward Sigma matches to TCP host:port
---tcp-format     TCP format (syslog/json)
---udp-target     Forward Sigma matches to UDP host:port
---udp-format     UDP format (syslog/json)
---no-stdout      Disable Sigma match output to stdout
---process-exclude Exclude events by process substring match
---trace          Very-verbose event tracing
---low-prio       Lower process priority with nice(10)
---json          JSON output format
---ringbuf-size  Ring buffer pages (default: 2048 = 8MB, currently informational)
---correlation-cache  LRU cache entries (default: 16384)
---throttle-rate      Max matches/rule/sec (default: 1.0, 0 disables throttling)
---throttle-burst     Burst per rule (default: 5, used when throttling enabled)
---verbose, -v        Debug logging
---stats-interval     Stats log interval in seconds (default: 60)
-```
+The flags are documented in the README's "Configuration" table and defined in
+`cmd/aurora/main.go`. When adding a flag, also add it to `applyCLIOverrides`
+(`main.go`), to `yamlConfig` (`agent/config.go`) and to the README table.
 
-Startup validation fails fast with actionable errors when:
+Startup validation (`agent/validate.go`) fails fast with actionable errors when:
 - `--rules` is missing, empty, or contains non-directory paths.
-- numeric flags are out of range (e.g., non-power-of-two `--ringbuf-size`).
-- `--logfile` points to a path whose parent directory does not exist.
+- numeric flags are out of range (e.g., non-power-of-two `--ringbuf-size`,
+  `--correlation-cache` <= 0, negative `--throttle-rate` or `--stats-interval`).
+- `--min-level`, `--audit-mode` or `--tamper-protection` has an unknown value.
+- `--logfile` points to a path whose parent directory does not exist, or a
+  `--syslog-log` path is Aurora's own log file.
 - format flags are not `syslog` or `json`.
-- `--tcp-target` / `--udp-target` are not valid `host:port`.
+- `--tcp-target` / `--udp-target` are not valid `host:port`, or
+  `--pprof-listen` is not a loopback `host:port`.
+- `--no-stdout` is set without a log file, TCP or UDP sink.
+- an explicitly set `--filename-iocs` / `--c2-iocs` file cannot be read.
 
 ### Releasing
 
@@ -354,36 +400,50 @@ Startup validation fails fast with actionable errors when:
 
 ## 8. Testing
 
-### Current tests (all pass on macOS)
+### CI (`.github/workflows/package-ci.yml`)
+
+Runs on every push and pull request:
+
+- **Lint**: generates the eBPF bindings, then golangci-lint v2.5.0.
+- **Test**: generates the eBPF bindings, then `go test -race -count=1 ./...`
+  on ubuntu-22.04 and ubuntu-24.04, each on x86-64 and arm64 runners. The tests
+  run unprivileged: they do not load BPF programs into the kernel.
+- **Package**: builds the release tarballs for amd64, 386 and arm64 with a
+  fresh SigmaHQ checkout.
+
+### What the unit tests cover
+
+Every package has tests. Notable ones:
 
 | Test file | What it covers |
 |-----------|---------------|
-| `lib/provider/ebpf/fieldmap_test.go` | `joinCmdline` (NUL→space, truncation), `nullTermStr`, `buildExecFieldsMap`, `buildFileFieldsMap`, `buildNetFieldsMap`, `formatIPv4` |
-| `lib/provider/ebpf/listener_test.go` | Partial-init behavior (disable failed monitors, fail when all fail) |
-| `lib/provider/replay/replay_test.go` | Source filtering, numeric parsing, large-line handling, close semantics, concurrent AddSource+SendEvents |
-| `lib/distributor/distributor_test.go` | Consumer snapshot behavior; registration not blocked by in-flight callback |
-| `lib/distributor/enrichments_test.go` | Invalid PID handling in enrichment functions |
-| `lib/enrichment/enricher_test.go` | `DataFieldsMap.Value`, `ForEach`, `RenameField`, `EventEnricher.Register`+`Enrich` |
-| `lib/enrichment/correlator_test.go` | `Correlator.Store`+`Lookup`, cache miss, LRU eviction |
-| `lib/consumer/sigma/sigmaconsumer_test.go` | Throttle behavior, invalid-rule-dir behavior, field collision handling, redaction, rule-level lookup benchmark |
-| `lib/logging/textformatter_test.go` | Text formatter escaping of keys/values to prevent log injection |
-| `cmd/aurora/agent/*_test.go` | Startup validation + secure logfile open/close behavior |
+| `lib/distributor/integration_test.go` | Replay → distributor → Sigma and IOC consumers end to end, parent enrichment, no false positives on clean events, panic recovery |
+| `lib/provider/ebpf/audit_rules_test.go` | Synthetic activity through the real SigmaHQ `linux/auditd` rules; every loadable rule must fire (see below) |
+| `lib/provider/ebpf/audit_hooks_test.go`, `listener_audit_test.go` | Security-hook record decoding, watch expansion, mountinfo parsing, per-hook fallback selection |
+| `lib/provider/ebpf/tamper_test.go`, `canary_backlog_test.go` | Tamper alert classification and dedup, BPF helper inventory, canary and pipeline-lag logic, unclean-exit detection |
+| `lib/provider/ebpf/fieldmap_test.go`, `event_test.go`, `procfs_test.go`, `usercache_test.go` | Field mapping, /proc helpers, user cache |
+| `lib/consumer/sigma/*_test.go` | Rule loading and exclusion, case-insensitive matching, match evidence, throttling, redaction |
+| `lib/consumer/ioc/*_test.go` | IOC parsing, filename index, matching, bundled IOC files |
+| `lib/provider/audit/*_test.go`, `lib/provider/syslog/syslog_test.go` | auditd log parsing and tailing (rotation, truncation), syslog parsing and service mapping |
+| `cmd/aurora/...`, `cmd/aurora-util/...` | Flag/config handling, validation, output sinks, update helpers |
+| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go` for the patch |
 
-### Integration tests (NOT YET WRITTEN, require Linux + root)
+### Tests that need extra setup
 
-These should be tagged `//go:build integration` and:
+- `TestAuditRecordsTriggerSigmaAuditdRules` needs the SigmaHQ
+  `rules/linux/auditd` folder: `AURORA_SIGMA_AUDITD_RULES=/path/to/sigma/rules/linux/auditd`
+  (default `~/sigma/rules/linux/auditd`). It skips otherwise, so it **does
+  not run in CI**. Rules that the engine cannot load are listed in
+  `upstreamEngineGaps` and only logged. Extend the scenarios when new rules
+  appear upstream.
+- `AURORA_BENCH_RULES` points the auditd benchmark in the same file at a rule
+  folder.
+- `TestLiveTamper` loads the real BPF programs:
+  `AURORA_LIVE_TAMPER_TEST=1 go test ./lib/provider/ebpf -run TestLiveTamper -v`
+  as root (see "Anti-tamper" in section 9).
 
-1. Load the real BPF programs via `Listener.Initialize()`.
-2. Execute test commands (`/bin/echo sigma-test-marker`).
-3. Assert that the expected events appear with correct field values.
-4. Wire a Sigma rule through the full pipeline and assert a match.
-
-### Replay-based CI tests (NOT YET WRITTEN)
-
-Use `lib/provider/replay/replay.go` to feed recorded JSONL events through
-the pipeline without needing BPF. The JSONL fixture file
-(`testdata/recorded_exec_events.jsonl`) needs to be recorded from a real
-Linux test run.
+There is no automated test that loads the eBPF programs and checks real kernel
+events end to end; that is done by hand on test hosts (see section 10).
 
 ---
 
@@ -417,13 +477,15 @@ in `bpf/exec_monitor.c` replace the auditd rules that the SigmaHQ
 
 - `audit_monitor.c`: one tracepoint per syscall (`sys_enter_*`), one shared
   ring buffer, op codes mirrored in `audit.go` (`auditOp*`). Tracepoints that
-  do not exist on the running kernel/arch are skipped at attach time.
+  do not exist on the running kernel/arch are skipped at attach time. Where
+  the security-hook monitor (below) attached, the tracepoints it covers are
+  not loaded.
 - Path syscalls are pre-filtered by the `watch_prefixes` LPM trie, populated
   from `audit_watch.go`; user space then applies the precise glob + `-p`
   permission match. **Adding a watched path = add a `watchRule`.**
 - `audit_rules_test.go` replays synthetic activity through the real Sigma
   auditd rules (`AURORA_SIGMA_AUDITD_RULES`, default `~/sigma/rules/linux/auditd`)
-  and requires every rule to fire. Extend it when new rules appear upstream.
+  and requires every loadable rule to fire. Extend it when new rules appear upstream.
 
 Kernel gotcha: recent kernels refuse to attach a syscall tracepoint program that
 reads `ctx->args[k]` beyond the syscall's real argument count (EACCES on
@@ -453,10 +515,10 @@ rules for match evidence; keep the two in sync.
 Remaining gaps compared with Sigma semantics:
 rules using `|all` keyword maps, integer keywords, `selection_*` keyword lists or
 `---` inside a reference URL fail to load (counted in the "failed"/"unsupported"
-startup log fields); `selection and not filter` does not match when the event
-lacks the filter field. Rules excluded by logsource
-(product/service) are reported at startup; `--strict-rules` fails startup on
-any excluded or unloadable rule.
+startup log fields; about 6% of the SigmaHQ Linux rules); `selection and not
+filter` does not match when the event lacks the filter field. Rules excluded by
+logsource (product/service) are reported at startup; `--strict-rules` fails
+startup on any excluded or unloadable rule.
 
 ### Security-hook file/network monitor (`bpf/audit_hooks.c`, `audit_hooks.go`, `watch_registry.go`)
 
@@ -529,154 +591,101 @@ misattributed.
 - Ring buffer is globally ordered (critical for parent→child correlation).
 - Memory-efficient: single shared buffer vs per-CPU waste.
 - Variable-size reserve/commit vs fixed-size padding.
-- The code falls back to perf buffer for kernels 5.2-5.7.
+- There is no perf-buffer fallback, which is why kernels before 5.8 are not
+  supported.
 
-### Why markuskont/go-sigma-rule-engine and not NextronSystems/go-sigma/v2?
+### Why a patched copy of markuskont/go-sigma-rule-engine?
 
-- go-sigma/v2 is **private** -- cannot be used as a public dependency.
+- Aurora is open source, so it needs an open-source engine that it can
+  ship and change.
 - go-sigma-rule-engine is public (Apache-2.0); upstream has been inactive since September 2023, so Aurora carries a patched copy in `third_party/`.
-- Its API is different: `Select(key)` + `Keywords()` instead of `GetField(key)`.
+- Its API is `Select(key)` + `Keywords()` on the event.
 
 ### Why correlator caches process data in two places?
 
-The listener stores process data in the correlator during `parseExecEvent()`,
-AND the distributor stores it during `cacheProcessData()`. This is intentional
-redundancy -- the listener stores it immediately so that very rapid child
-processes can find their parent, while the distributor stores it after
-enrichment so the cached data includes any enricher modifications. The LRU
-nature means the second write just updates the same key.
+The listener stores process data in the correlator during
+`parseExecEventDetails()`, AND the distributor stores it during
+`cacheProcessData()`. This is intentional redundancy -- the listener stores it
+immediately so that very rapid child processes can find their parent, while
+the distributor stores it after enrichment so the cached data includes any
+enricher modifications. The LRU nature means the second write just updates the
+same key.
 
-### Log source YAML files
+### Logsource routing and the log source YAML files
 
-`resources/log-sources/` contains config files that map Sigma rule categories
-to provider source strings. These follow the same schema as the Windows Aurora
-agent's ETW log source files. They are NOT currently wired into the
-`go-sigma-rule-engine` (which loads rules directly from directories without
-log source routing). This is a gap -- see "What needs work" below.
+The Sigma consumer routes rules itself: at load time it records each rule's
+logsource category and service, excludes rules for products or services
+Aurora does not collect, and in `HandleEvent()` evaluates only the rules whose
+category matches the event's Event ID (1, 3, 11; Event ID 100 sees only
+category-less rules) and whose service the event lists.
 
----
-
-## 10. What Currently Works
-
-- Full project compiles (`go build ./...`, `go vet ./...`).
-- All unit tests pass (`go test ./...`).
-- BPF C programs are written for all 3 event types.
-- The Go Listener correctly parses all 3 event binary structs.
-- Field reconstruction from /proc is complete for all fields.
-- Parent process correlation via LRU cache is implemented.
-- Sigma consumer loads rules, evaluates events, throttles matches.
-- CLI validates user input and fails fast with actionable errors.
-- CLI with cobra is functional with examples and required `--rules`.
-- systemd service file is ready.
-- Replay provider exists for testing without BPF.
-- JSON and text log formatters work; text output escapes untrusted fields.
+`resources/log-sources/` holds early mapping files in the format of the
+Windows Aurora agent's ETW log source files. Nothing reads them; they are not
+part of the release package.
 
 ---
 
-## 11. What Needs Work (Ordered by Priority)
+## 10. Status and Open Work
 
-### P0: Generate BPF objects on Linux
+Implemented and covered by tests: the providers, enrichment, the Sigma and
+IOC consumers, logsource routing, the auditd-compatible records, syslog input,
+anti-tamper, output sinks, config file support, and the install and
+maintenance tooling. The open items below were checked against the code on
+`master` for v0.2.0.
 
-The BPF C programs exist but `go generate` has not been run on a Linux host.
-You need:
-1. A Linux machine (kernel 5.8+) with `clang`, `llvm`, `libbpf-dev`.
-2. Generate `vmlinux.h`: `bpftool btf dump file /sys/kernel/btf/vmlinux format c > lib/provider/ebpf/bpf/vmlinux.h`
-3. Run: `go generate ./lib/provider/ebpf/`
-4. Commit the generated `*_bpfel.go` + `*_bpfel.o` files.
-5. Remove or gate `bpf_stubs.go` behind `//go:build !linux` (already done).
+### Verification
 
-### P1: Log source routing
+- Not yet verified: x86-64 kernels 5.8–5.16 and arm64 on real hardware, and
+  long-running operation.
+- No CI job loads the eBPF programs and checks real kernel events. A
+  privileged integration test (exec a marker command, assert the event and a
+  Sigma match) would close that gap.
 
-The `go-sigma-rule-engine` library loads ALL rules from a directory and
-evaluates ALL of them against every event. There is no log source routing
--- a `process_creation` rule would be evaluated against `file_event` events
-(and just not match). This works but is inefficient.
+### Sigma engine
 
-To fix this, the Sigma consumer should:
-- Parse the `logsource` section of each rule at load time.
-- Group rules by `{category, product}`.
-- In `HandleEvent()`, only evaluate rules matching the event's category
-  (determined by EventID: 1=process_creation, 11=file_event, 3=network_connection).
+- About 6% of the SigmaHQ Linux rules fail to load (see section 9).
+- `selection and not filter` does not fire when the event lacks the filter
+  field.
+- The startup log counts failed and unsupported rules but does not name
+  them.
 
-The `resources/log-sources/*.yml` files define these mappings but are not
-yet used by the code.
+### DestinationHostname via DNS correlation
 
-### P2: DestinationHostname via DNS correlation
+`DestinationHostname` is always empty. Three of the five SigmaHQ
+`network_connection` rules (crypto mining pools, ngrok, localtonet tunnels)
+and the domain entries of the C2 IOC file need it. A possible approach: trace
+DNS responses (e.g. `udp_recvmsg` with source port 53), parse them in
+userland, keep an IP→hostname LRU cache with a TTL, and look up `daddr` in the
+network event enricher.
 
-3 of the 5 network_connection Sigma rules require `DestinationHostname`
-(crypto mining pools, ngrok tunnels, localtonet). This field is currently
-always empty.
+### Ring buffer size configurability
 
-Implementation plan (from `docs/plan_aurora_linux_ebpf_sigma.md` Section 5.9):
-- Add BPF programs on `kprobe/udp_sendmsg` (dport=53) and `kprobe/udp_recvmsg` (sport=53).
-- Parse DNS query/response in userland.
-- Populate an IP→hostname LRU cache (65,536 entries, 300s TTL).
-- In the network event enricher, look up `daddr` in this cache.
+The `--ringbuf-size` flag is validated but not passed to the BPF programs; the
+agent logs a warning when it is changed. The sizes are hardcoded in the C
+sources (8 MB for exec, 4 MB for file/net). Overriding them would use
+`MapSpec.MaxEntries` before loading the collection.
 
-### P3: Integration tests
+### Unused BPF code
 
-Write `lib/provider/ebpf/integration_test.go` with `//go:build integration`:
-- Test that executing `/bin/echo test-marker` produces an event with correct fields.
-- Test end-to-end Sigma match with a minimal test rule.
+- `bpf/filetime_monitor.c` (Event ID 2, `utimensat`) is not built or loaded.
+  Wire it up (generate directive, loader, field map, category routing) or
+  remove it.
+- The `watched_dirs` map in `file_monitor.c` is never populated or consulted.
 
-### P4: Replay test fixture
+### Process termination tracking
 
-Record events from a real Linux test run to `testdata/recorded_exec_events.jsonl`,
-then write a CI test that loads these through the replay provider and asserts
-expected Sigma matches.
-
-### P5: Ring buffer size configurability
-
-The `--ringbuf-size` CLI flag exists but is not actually passed to the BPF
-programs. The ring buffer sizes are hardcoded in the C sources (`8 * 1024 * 1024`
-for exec, `4 * 1024 * 1024` for file/net). To make this configurable, the
-listener would need to use `cilium/ebpf.CollectionOptions` to override map
-sizes at load time. The current CLI/help text marks this flag as informational
-to reduce operator confusion.
-
-### P6: File event watched_dirs population
-
-The `watched_dirs` BPF hash map in `file_monitor.c` exists but is not
-populated from userland. The listener should write the default watched
-prefixes (`/etc/`, `/tmp/`, `/var/tmp/`, `/var/spool/`, `/root/`, `/home/`)
-into this map during `initFile()`.
-
-### P7: Process termination tracking
-
-Currently the correlator cache only grows (LRU evicts old entries). Adding a
+The correlator cache only grows (LRU evicts old entries). A
 `sched_process_exit` tracepoint would allow explicit cache cleanup and enable
 `process_termination` events for lifetime analysis.
 
-### P8: Graceful enrichment on process exit race
-
-If a process exits before the listener reads `/proc/PID/exe`, the read fails
-and the BPF `filename` is used as fallback. This is rare (the tracepoint fires
-before the first timeslice) but under extreme load it can happen. The code
-handles this gracefully but could be improved by reading more fields in the
-BPF program itself (at the cost of BPF complexity).
-
 ---
 
-## 12. Code Conventions
+## 11. Code Conventions
 
-- **Go version**: 1.24+ (as specified in go.mod).
+- **Go version**: 1.25+ (as specified in go.mod; cilium/ebpf v0.22 requires it).
 - **Package naming**: lowercase, single-word where possible.
 - **Error handling**: Always wrap with `fmt.Errorf("context: %w", err)`.
 - **Logging**: Use `logrus` throughout. Field-based logging, not string interpolation.
-- **Build tags**: `//go:build !linux` for non-Linux stubs, `//go:build integration` for tests requiring root + BPF.
+- **Build tags**: `//go:build !linux` for non-Linux stubs, `//go:build linux` for Linux-only code and tests. Tests that need root or external data skip unless an environment variable enables them (see section 8).
 - **BPF C code**: SPDX license header, `//go:build ignore` to prevent Go from compiling `.c` files, SEC annotations for bpf2go.
-- **Field names**: Match Sigma field names exactly (PascalCase: `Image`, `CommandLine`, `TargetFilename`, `DestinationIp`).
-
----
-
-## 13. Related Files Outside This Repo
-
-These are in sibling directories and were used during design:
-
-- `/Users/neo/code/Workspace/sigma/rules/linux/` -- Source of truth for
-  Sigma field names. Contains `process_creation/` (119 rules),
-  `file_event/` (8 rules), `network_connection/` (5 rules).
-- `/Users/neo/code/Workspace/aurora-agent-manual/` -- Windows Aurora agent
-  manual (reference for architecture patterns, not code-shared).
-- `/Users/neo/code/Workspace/aurora/` -- Windows Aurora codebase. **Do NOT
-  modify or import from this repo.**
+- **Field names**: Match Sigma field names exactly (PascalCase: `Image`, `CommandLine`, `TargetFilename`, `DestinationIp`; raw auditd names for audit records).
