@@ -638,8 +638,10 @@ maintenance tooling. The open items below were checked against the code on
 
 ### Verification
 
-- Not yet verified: x86-64 kernels 5.8–5.16 and arm64 on real hardware, and
-  long-running operation.
+- Not yet verified: most kernels from 5.8 to 5.16 and arm64 on real hardware,
+  and long-running operation. Tested so far: Ubuntu 20.04 with the 5.11, 5.13
+  and 5.15 HWE kernels (work) and with the 5.8 HWE and 5.10 OEM kernels (no
+  BTF, exit at startup).
 - No CI job loads the eBPF programs and checks real kernel events. A
   privileged integration test (exec a marker command, assert the event and a
   Sigma match) would close that gap.

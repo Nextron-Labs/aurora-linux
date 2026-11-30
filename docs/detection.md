@@ -155,6 +155,15 @@ Aurora picks the best implementation the kernel offers and logs which one is act
 | x86-64 5.8 to 5.16 | Security hooks; paths deeper than 8 levels are only reported when a watch matches | Security hooks |
 | No fentry support (e.g. arm64 before 6.0) | Syscall tracepoints, matched by path string. Respelled paths, symlinks, 32-bit and io_uring callers are missed. | Syscall tracepoints; kills of single threads or process groups are missed |
 
-- Every mode needs BTF (`/sys/kernel/btf/vmlinux`).
+- Every mode needs BTF (`CONFIG_DEBUG_INFO_BTF=y`, check for `/sys/kernel/btf/vmlinux`). The BPF programs use CO-RE and read the kernel's types from it. Whether a kernel has BTF depends on how the distribution built it, not on the version. Without BTF no eBPF monitor loads and Aurora exits at startup with `kernel too old or BTF disabled ... no BTF found`.
 - Kernels before 5.8 are not supported: Aurora needs the BPF ring buffer.
 - `--tamper-protection enforce` also needs BPF-LSM, see [Anti-tamper](anti-tamper.md#enforce-mode).
+
+Tested kernels:
+
+| Kernel | Result |
+|---|---|
+| Ubuntu 20.04 with the 5.11, 5.13 and 5.15 HWE kernels | Works |
+| Ubuntu 20.04 with the 5.8 HWE and 5.10 OEM kernels | Built without BTF; Aurora exits at startup |
+
+Other kernels from 5.8 to 5.16 (among them 5.9, 5.12, 5.14 and 5.16) and arm64 on real hardware are not yet tested.

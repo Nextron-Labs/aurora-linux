@@ -39,11 +39,13 @@ The service runs from `/opt/aurora-linux` and writes alerts to `/var/log/aurora-
 
 ## Requirements
 
-- Linux 5.8 or newer with BTF (`/sys/kernel/btf/vmlinux`), x86-64 or arm64
+- Linux 5.8 or newer, x86-64 or arm64, built with BTF (`CONFIG_DEBUG_INFO_BTF=y`): check that `/sys/kernel/btf/vmlinux` exists
 - Root privileges
 - For the service: systemd on Ubuntu/Debian, RHEL/Fedora or Arch
 
-Newer kernels get the strongest protection (x86-64 5.17+, arm64 6.0+). On older kernels Aurora falls back to weaker monitoring and logs a warning. See [Kernel support](docs/detection.md#kernel-support).
+The kernel version alone doesn't tell whether BTF is there; that depends on how the distribution built the kernel. Ubuntu 20.04's 5.8 HWE and 5.10 OEM kernels, for example, have no BTF. Without it no eBPF monitor can load, and Aurora exits at startup with `kernel too old or BTF disabled ... no BTF found`.
+
+Newer kernels get the strongest protection (x86-64 5.17+, arm64 6.0+). On older kernels Aurora falls back to weaker monitoring and logs a warning. See [Kernel support](docs/detection.md#kernel-support), which also lists the tested kernels.
 
 ## What It Detects
 
@@ -123,7 +125,7 @@ A cron job can do this every night, see [Installation](docs/installation.md#sche
 - About 6% of the SigmaHQ Linux rules don't load (some rule constructs aren't supported yet). Aurora reports them at startup.
 - A rule of the form `selection and not filter` doesn't fire when the event lacks the filter field.
 - No DNS correlation yet, so rules and IOCs that need the destination hostname can't match.
-- Not yet verified: x86-64 kernels 5.8 to 5.16 and arm64 on real hardware, and long-running operation.
+- Not yet verified: most kernels from 5.8 to 5.16 (Ubuntu 20.04's 5.11, 5.13 and 5.15 work), arm64 on real hardware, and long-running operation.
 
 ## Presentation
 
