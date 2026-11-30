@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -64,6 +66,11 @@ func ValidateParameters(params Parameters) error {
 	}
 	if _, err := params.ResolveAuditMode(); err != nil {
 		return err
+	}
+	for _, path := range params.AuditLogFiles {
+		if err := validateAuditLogPath(path); err != nil {
+			return err
+		}
 	}
 	if _, err := params.ResolveTamperMode(); err != nil {
 		return err
@@ -174,6 +181,27 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// validateAuditLogPath rejects an empty --audit-log entry and a path that
+// exists but is not a regular file (e.g. a directory). A path that does not
+// exist yet is accepted: the audit provider waits for the file to appear.
+func validateAuditLogPath(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("--audit-log path must not be empty")
+	}
+	cleanPath := filepath.Clean(strings.TrimSpace(path))
+	st, err := os.Stat(cleanPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("--audit-log file %q: %w", cleanPath, err)
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("--audit-log path %q must be a regular file", cleanPath)
+	}
+	return nil
 }
 
 func validateIOCFilePath(flagName, path string) error {

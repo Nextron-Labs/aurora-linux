@@ -34,6 +34,7 @@ type yamlConfig struct {
 	SigmaNoCollapseWS    *bool    `yaml:"sigma-no-collapse-ws"`
 	PprofListen          *string  `yaml:"pprof-listen"`
 	AuditMode            *string  `yaml:"audit-mode"`
+	AuditLogFiles        []string `yaml:"audit-log"`
 	StrictRules          *bool    `yaml:"strict-rules"`
 	TamperProtection     *string  `yaml:"tamper-protection"`
 	SyslogFiles          []string `yaml:"syslog-log"`
@@ -121,6 +122,9 @@ func ApplyConfigFile(path string, params *Parameters) error {
 	}
 	if cfg.Verbose != nil {
 		params.Verbose = *cfg.Verbose
+	}
+	if cfg.AuditLogFiles != nil {
+		params.AuditLogFiles = append([]string(nil), cfg.AuditLogFiles...)
 	}
 	if cfg.SyslogFiles != nil {
 		params.SyslogFiles = append([]string(nil), cfg.SyslogFiles...)

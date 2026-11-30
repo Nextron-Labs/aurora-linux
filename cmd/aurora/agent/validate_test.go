@@ -73,6 +73,42 @@ func TestValidateParametersRejectsInvalidC2IOCPath(t *testing.T) {
 	}
 }
 
+func TestValidateParametersAuditLogPaths(t *testing.T) {
+	tmpDir := t.TempDir()
+	regular := filepath.Join(tmpDir, "audit.log")
+	if err := os.WriteFile(regular, []byte("type=SYSCALL msg=audit(1.0:1):\n"), 0600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr string
+	}{
+		{name: "regular file", path: regular},
+		{name: "not yet created", path: filepath.Join(tmpDir, "later.log")},
+		{name: "empty", path: "  ", wantErr: "must not be empty"},
+		{name: "directory", path: tmpDir, wantErr: "must be a regular file"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params := DefaultParameters()
+			params.RuleDirs = []string{tmpDir}
+			params.AuditLogFiles = []string{tc.path}
+			err := ValidateParameters(params)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("ValidateParameters() unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "--audit-log") {
+				t.Fatalf("ValidateParameters() error = %v, want --audit-log error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestValidateParametersAcceptsValidIOCPaths(t *testing.T) {
 	tmpDir := t.TempDir()
 	filenameIOCPath := filepath.Join(tmpDir, "filename-iocs.txt")
