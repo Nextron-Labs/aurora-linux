@@ -2,6 +2,8 @@ package logging
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -165,5 +167,27 @@ func TestJSONFormatterAllLogLevels(t *testing.T) {
 		if got, _ := m["level"].(string); got != level.String() {
 			t.Fatalf("level = %q, want %q", got, level.String())
 		}
+	}
+}
+
+func TestJSONFormatterErrorField(t *testing.T) {
+	f := &JSONFormatter{}
+	cause := errors.New("neither debugfs nor tracefs are mounted")
+	entry := log.WithError(fmt.Errorf("attaching sched_process_exec: %w", cause))
+	entry.Level = log.WarnLevel
+	entry.Message = "Failed to initialize exec monitor; source disabled"
+
+	out, err := f.Format(entry)
+	if err != nil {
+		t.Fatalf("Format() error = %v", err)
+	}
+
+	var m map[string]interface{}
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	want := "attaching sched_process_exec: neither debugfs nor tracefs are mounted"
+	if got, _ := m["error"].(string); got != want {
+		t.Fatalf("error = %v, want %q", m["error"], want)
 	}
 }

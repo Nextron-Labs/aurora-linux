@@ -19,6 +19,11 @@ func (f *JSONFormatter) Format(entry *log.Entry) ([]byte, error) {
 	data := make(map[string]interface{}, len(entry.Data)+3)
 
 	for k, v := range entry.Data {
+		// json.Marshal renders most error types as {}, losing the text.
+		if err, ok := v.(error); ok {
+			data[k] = err.Error()
+			continue
+		}
 		data[k] = v
 	}
 
