@@ -638,10 +638,12 @@ maintenance tooling. The open items below were checked against the code on
 
 ### Verification
 
-- Not yet verified: most kernels from 5.8 to 5.16 and arm64 on real hardware,
-  and long-running operation. Tested so far: Ubuntu 20.04 with the 5.11, 5.13
-  and 5.15 HWE kernels (work) and with the 5.8 HWE and 5.10 OEM kernels (no
-  BTF, exit at startup).
+- Not yet verified: most kernels from 5.8 to 5.16, arm64 distribution kernels
+  from 6.0 on, and long-running operation. Tested so far: Ubuntu 20.04 with
+  the 5.11, 5.13 and 5.15 HWE kernels (work), with the 5.8 HWE and 5.10 OEM
+  kernels (no BTF, exit at startup), Ubuntu 22.04 arm64 5.15 in QEMU
+  (syscall-tracepoint fallback) and Docker Desktop's arm64 6.12 kernel
+  (security hooks). See [Kernel support](detection.md#kernel-support).
 - No CI job loads the eBPF programs and checks real kernel events. A
   privileged integration test (exec a marker command, assert the event and a
   Sigma match) would close that gap.
