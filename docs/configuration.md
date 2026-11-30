@@ -82,7 +82,7 @@ syslog-log:
   - /var/log/auth.log
 ```
 
-`audit-log` can't be set in the file yet; use the flag.
+List options such as `rules`, `audit-log` and `syslog-log` take a YAML list. A flag given on the command line replaces the file's list, it doesn't add to it.
 
 The systemd service doesn't use a config file. It takes its flags from `/opt/aurora-linux/config/aurora.env`, see [Installation](installation.md#service-configuration).
 

@@ -34,6 +34,9 @@ verbose: true
 stats-interval: 30
 sigma-no-collapse-ws: true
 pprof-listen: 127.0.0.1:6060
+audit-log:
+  - /var/log/audit/audit.log
+  - /var/log/audit/audit.log.1
 `
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
@@ -46,6 +49,12 @@ pprof-listen: 127.0.0.1:6060
 
 	if len(params.RuleDirs) != 1 || params.RuleDirs[0] != "/tmp/rules/linux" {
 		t.Fatalf("RuleDirs = %#v, want [/tmp/rules/linux]", params.RuleDirs)
+	}
+	if len(params.AuditLogFiles) != 2 || params.AuditLogFiles[0] != "/var/log/audit/audit.log" || params.AuditLogFiles[1] != "/var/log/audit/audit.log.1" {
+		t.Fatalf("AuditLogFiles = %#v, want both audit-log entries", params.AuditLogFiles)
+	}
+	if mode, err := params.ResolveAuditMode(); err != nil || mode != AuditModeAuditd {
+		t.Fatalf("ResolveAuditMode() = %q, %v; audit-log without audit-mode should imply auditd", mode, err)
 	}
 	if params.FilenameIOCPath != "/tmp/filename-iocs.txt" {
 		t.Fatalf("FilenameIOCPath = %q, want /tmp/filename-iocs.txt", params.FilenameIOCPath)

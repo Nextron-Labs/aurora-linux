@@ -49,6 +49,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	var cli agent.Parameters
 	flags.StringSliceVar(&cli.RuleDirs, "rules", nil, "")
+	flags.StringSliceVar(&cli.AuditLogFiles, "audit-log", nil, "")
 	flags.StringVar(&cli.FilenameIOCPath, "filename-iocs", "", "")
 	flags.StringVar(&cli.C2IOCPath, "c2-iocs", "", "")
 	flags.StringVar(&cli.LogFile, "logfile", "", "")
@@ -59,6 +60,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 
 	if err := flags.Parse([]string{
 		"--rules", "/tmp/cli-rules",
+		"--audit-log", "/tmp/cli-audit.log",
 		"--filename-iocs", "/tmp/filename-iocs.txt",
 		"--c2-iocs", "/tmp/c2-iocs.txt",
 		"--no-stdout",
@@ -72,11 +74,15 @@ func TestApplyCLIOverrides(t *testing.T) {
 	dst := agent.DefaultParameters()
 	dst.RuleDirs = []string{filepath.Join("/tmp", "config-rules")}
 	dst.LogFile = "/tmp/from-config.log"
+	dst.AuditLogFiles = []string{"/tmp/config-audit.log"}
 
 	applyCLIOverrides(flags, &dst, cli)
 
 	if len(dst.RuleDirs) != 1 || dst.RuleDirs[0] != "/tmp/cli-rules" {
 		t.Fatalf("RuleDirs = %#v, want CLI value", dst.RuleDirs)
+	}
+	if len(dst.AuditLogFiles) != 1 || dst.AuditLogFiles[0] != "/tmp/cli-audit.log" {
+		t.Fatalf("AuditLogFiles = %#v, want CLI value", dst.AuditLogFiles)
 	}
 	if !dst.NoStdout {
 		t.Fatal("NoStdout should be overridden from CLI")

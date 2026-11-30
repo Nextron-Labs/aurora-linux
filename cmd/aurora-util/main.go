@@ -464,7 +464,10 @@ func selectAuroraAsset(assets []githubReleaseAsset, targetOS, targetArch, explic
 		if !isArchiveName(nameLower) {
 			continue
 		}
-		if !containsAny(nameLower, osAliases) || !containsAny(nameLower, archAliases) {
+		// Match whole name tokens: a substring match would take "arm64" for
+		// "arm" and "x86_64" for "x86" (386).
+		tokens := assetNameTokens(nameLower)
+		if !hasAnyToken(tokens, osAliases) || !hasAnyToken(tokens, archAliases) {
 			continue
 		}
 
@@ -489,13 +492,9 @@ func selectAuroraAsset(assets []githubReleaseAsset, targetOS, targetArch, explic
 		return candidates[0].asset, nil
 	}
 
-	for _, asset := range assets {
-		nameLower := strings.ToLower(asset.Name)
-		if isArchiveName(nameLower) && strings.Contains(nameLower, "aurora") {
-			return asset, nil
-		}
-	}
-
+	// No fallback to any other Aurora archive: installing a binary for
+	// another OS or architecture would leave the host without a working
+	// agent.
 	available := make([]string, 0, len(assets))
 	for _, asset := range assets {
 		available = append(available, asset.Name)
@@ -1062,10 +1061,21 @@ func normalizeAliases(value string, aliasTable map[string][]string) []string {
 	return aliases
 }
 
-func containsAny(value string, candidates []string) bool {
-	valueLower := strings.ToLower(value)
+// assetNameTokens splits a release asset name at '-' and '.', so that
+// "aurora-linux-v0.2.0-linux-x86_64.tar.gz" yields "x86_64" as one token.
+func assetNameTokens(name string) map[string]bool {
+	tokens := map[string]bool{}
+	for _, tok := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return r == '-' || r == '.'
+	}) {
+		tokens[tok] = true
+	}
+	return tokens
+}
+
+func hasAnyToken(tokens map[string]bool, candidates []string) bool {
 	for _, candidate := range candidates {
-		if candidate != "" && strings.Contains(valueLower, strings.ToLower(candidate)) {
+		if candidate != "" && tokens[strings.ToLower(candidate)] {
 			return true
 		}
 	}
