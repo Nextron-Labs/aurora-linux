@@ -166,5 +166,6 @@ Tested kernels:
 | Ubuntu 20.04 with the 5.11, 5.13 and 5.15 HWE kernels | Works |
 | Ubuntu 20.04 with the 5.8 HWE and 5.10 OEM kernels | Built without BTF; Aurora exits at startup |
 | Ubuntu 22.04 arm64 with the 5.15 kernel (QEMU aarch64 guest) | Works with the syscall-tracepoint fallback (no fentry on this kernel). Events are collected and rules match. |
+| arm64 6.12 (Docker Desktop's linuxkit kernel) | Works with the security hooks. Operations whose hook the kernel lacks (it has no `CONFIG_SECURITY_PATH`) keep their syscall tracepoints. Events are collected and rules match. |
 
-Other kernels from 5.8 to 5.16 (among them 5.9, 5.12, 5.14 and 5.16) and arm64 kernels from 6.0 on (where the security hooks should be used) are not yet tested.
+Other kernels from 5.8 to 5.16 (among them 5.9, 5.12, 5.14 and 5.16) and arm64 distribution kernels from 6.0 on are not yet tested.
