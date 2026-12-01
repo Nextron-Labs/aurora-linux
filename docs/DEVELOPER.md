@@ -66,7 +66,6 @@ aurora-linux/
 │   │   │   │   ├── audit_hooks.c, syscall_hooks.c  auditd records from LSM hooks / syscall entries
 │   │   │   │   ├── audit_monitor.c                 auditd records from syscall tracepoints (fallback)
 │   │   │   │   ├── tamper_hooks.c, tamper_monitor.c, tamper_lsm.c, whoami.c   anti-tamper
-│   │   │   │   ├── filetime_monitor.c              not built or used (see section 10)
 │   │   │   │   └── include/                        vendored libbpf headers
 │   │   │   ├── generate.go      //go:generate directives for bpf2go
 │   │   │   ├── bpf_stubs.go     Non-Linux stubs (build tag: !linux)
@@ -232,10 +231,8 @@ Methods: `Value(key)`, `ForEach(fn)`, `AddField(key, value)`, `RenameField(old, 
 | 0 | `LinuxAudit:Auditd` | auditd log file (`lib/provider/audit`) | service `auditd` |
 | 300 | `LinuxSyslog:Syslog` | syslog files, journald (`lib/provider/syslog`) | service `syslog` plus per-program services (`sshd`, `cron`, `auth`, ...) |
 
-Event ID 2 (file creation time change) is **not implemented**:
-`bpf/filetime_monitor.c` exists but has no `go:generate` directive, loader or
-field mapping. `utimensat` on watched files is reported as an auditd-style
-`PATH` record instead.
+There is no Event ID 2 (file creation time change): `utimensat` on watched
+files is reported as an auditd-style `PATH` record instead.
 
 Category routing lives in `eventCategory()` (`lib/consumer/sigma/sigmaconsumer.go`);
 service routing uses `Services()`. Rules whose product is not `linux`, or whose
@@ -273,9 +270,7 @@ Internal: `ProcessId`, `ParentProcessId`, `CommandLineTruncated`.
 Internal: `User`, `ProcessId`, `FileFlags`.
 
 **Filtering**: BPF-side checks the `O_CREAT` flag. Only successful opens
-(ret >= 0) are emitted. `open`, `creat` and `openat2` are not traced. The
-`watched_dirs` map in `file_monitor.c` is declared but neither populated nor
-consulted.
+(ret >= 0) are emitted. `open`, `creat` and `openat2` are not traced.
 
 ### Event ID 3: network_connection
 
@@ -696,13 +691,6 @@ The `--ringbuf-size` flag is validated but not passed to the BPF programs; the
 agent logs a warning when it is changed. The sizes are hardcoded in the C
 sources (8 MB for exec, 4 MB for file/net). Overriding them would use
 `MapSpec.MaxEntries` before loading the collection.
-
-### Unused BPF code
-
-- `bpf/filetime_monitor.c` (Event ID 2, `utimensat`) is not built or loaded.
-  Wire it up (generate directive, loader, field map, category routing) or
-  remove it.
-- The `watched_dirs` map in `file_monitor.c` is never populated or consulted.
 
 ### Process termination tracking
 
