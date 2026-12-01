@@ -17,14 +17,14 @@ A package contains:
 - the bundled IOC files (`resources/iocs/`)
 - the systemd unit, the default config and templates
 - the install scripts
-- the SigmaHQ Linux rules of the latest SigmaHQ release (`sigma-rules/linux`), with the Linux rules from `rules-emerging-threats` in `sigma-rules/linux/emerging-threats`
+- the SigmaHQ Linux rules of the latest SigmaHQ release (`sigma-rules/rules/linux`, SigmaHQ's own layout), with the Linux rules from `rules-emerging-threats` in `sigma-rules/rules/linux/emerging-threats`
 
 Run it in the foreground:
 
 ```bash
 tar xzf aurora-linux-vX.Y.Z-linux-amd64.tar.gz
 cd aurora-linux-vX.Y.Z-linux-amd64
-sudo ./aurora --rules ./sigma-rules/linux --json
+sudo ./aurora --rules ./sigma-rules/rules/linux --json
 ```
 
 ## Install as a service
@@ -36,7 +36,7 @@ The install script supports Ubuntu/Debian, RHEL/Fedora and Arch.
 sudo ./scripts/install-service.sh
 
 # Offline: use the bundled rules instead of downloading them
-sudo ./scripts/install-service.sh --rules-source ./sigma-rules/linux
+sudo ./scripts/install-service.sh --skip-signature-update
 
 # From a source checkout, after building
 sudo ./scripts/install-service.sh --aurora-binary ./aurora --aurora-util-binary ./aurora-util
@@ -47,13 +47,13 @@ The script:
 1. installs the dependencies: systemd, cron, curl, tar, CA certificates
 2. copies Aurora, `aurora-util`, the IOC files and the templates to `/opt/aurora-linux`
 3. writes the config to `/opt/aurora-linux/config/aurora.env`, but keeps an existing one (the new defaults go to `aurora.env.new`)
-4. installs the Sigma rules to `/opt/aurora-linux/sigma-rules/rules/linux`, from `--rules-source` or downloaded from the latest SigmaHQ release
+4. installs the Sigma rules to `/opt/aurora-linux/sigma-rules/rules/linux`: from `--rules-source` if given, otherwise the latest SigmaHQ release. If that download is skipped or fails, it keeps the rules already installed or installs the ones bundled with the package
 5. installs `/etc/systemd/system/aurora.service`, then enables and starts it
 
 | Option | Effect |
 |---|---|
 | `--rules-source <dir>` | Copy rules from this folder instead of downloading them |
-| `--skip-signature-update` | Don't download rules |
+| `--skip-signature-update` | Don't download rules; keep the installed ones or use the bundled ones |
 | `--force-env` | Overwrite an existing `aurora.env` |
 | `--skip-deps` | Don't install packages |
 | `--disable-service`, `--no-start` | Don't enable or don't start the service |

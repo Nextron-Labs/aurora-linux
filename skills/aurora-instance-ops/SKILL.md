@@ -34,7 +34,7 @@ From an extracted release package (`aurora-linux-vX.Y.Z-linux-<arch>.tar.gz`):
 cd aurora-linux-vX.Y.Z-linux-<arch>
 sudo ./scripts/install-service.sh
 # Offline hosts: use the bundled rules instead of downloading
-sudo ./scripts/install-service.sh --rules-source ./sigma-rules/linux
+sudo ./scripts/install-service.sh --skip-signature-update
 ```
 An existing `/opt/aurora-linux/config/aurora.env` is kept (new defaults go to `aurora.env.new`) unless `--force-env` is given.
 

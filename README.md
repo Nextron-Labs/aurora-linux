@@ -26,7 +26,7 @@ Download a package for your architecture from the [releases page](https://github
 ```bash
 tar xzf aurora-linux-vX.Y.Z-linux-amd64.tar.gz
 cd aurora-linux-vX.Y.Z-linux-amd64
-sudo ./aurora --rules ./sigma-rules/linux --json
+sudo ./aurora --rules ./sigma-rules/rules/linux --json
 ```
 
 To install it as a systemd service:

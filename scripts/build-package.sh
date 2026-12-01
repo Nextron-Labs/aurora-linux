@@ -46,7 +46,7 @@ mkdir -p \
 	"${package_root}/deploy/templates" \
 	"${package_root}/scripts" \
 	"${package_root}/resources/iocs" \
-	"${package_root}/sigma-rules"
+	"${package_root}/sigma-rules/rules"
 
 install -m 0755 "${BINARY_PATH}" "${package_root}/aurora"
 if [[ -n "${UTILITY_BINARY_PATH}" ]]; then
@@ -61,7 +61,10 @@ install -m 0755 scripts/install-service.sh "${package_root}/scripts/install-serv
 install -m 0755 scripts/install-maintenance-cron.sh "${package_root}/scripts/install-maintenance-cron.sh"
 install -m 0644 resources/iocs/filename-iocs.txt "${package_root}/resources/iocs/filename-iocs.txt"
 install -m 0644 resources/iocs/c2-iocs.txt "${package_root}/resources/iocs/c2-iocs.txt"
-cp -a "${SIGMA_REPO_DIR}/rules/linux" "${package_root}/sigma-rules/"
+# The rules keep SigmaHQ's layout (sigma-rules/rules/linux), the path the
+# installed service, config/aurora.env and "aurora-util update-signatures" use,
+# so the package works unchanged when unpacked to /opt/aurora-linux.
+cp -a "${SIGMA_REPO_DIR}/rules/linux" "${package_root}/sigma-rules/rules/"
 
 # is_linux_rule succeeds for a Sigma rule file with "product: linux" in its
 # logsource block that is not deprecated or unsupported. It reads the block
@@ -79,7 +82,7 @@ is_linux_rule() {
 
 # Besides rules/linux, install the Linux rules from rules-emerging-threats, as
 # "aurora-util update-signatures" does. They go to
-# sigma-rules/linux/emerging-threats and keep their path below
+# sigma-rules/rules/linux/emerging-threats and keep their path below
 # rules-emerging-threats. Other folders such as rules-threat-hunting are left
 # out.
 emerging_count=0
@@ -87,7 +90,7 @@ if [[ -d "${SIGMA_REPO_DIR}/rules-emerging-threats" ]]; then
 	while IFS= read -r -d '' rel_path; do
 		rel_path="${rel_path#./}"
 		if is_linux_rule "${SIGMA_REPO_DIR}/rules-emerging-threats/${rel_path}"; then
-			dest="${package_root}/sigma-rules/linux/emerging-threats/${rel_path}"
+			dest="${package_root}/sigma-rules/rules/linux/emerging-threats/${rel_path}"
 			mkdir -p "$(dirname "${dest}")"
 			cp -p "${SIGMA_REPO_DIR}/rules-emerging-threats/${rel_path}" "${dest}"
 			emerging_count=$((emerging_count + 1))
@@ -131,13 +134,13 @@ cat >"${package_root}/README.md" <<'EOF'
 Run as root:
 
 ```bash
-sudo ./aurora --rules ./sigma-rules/linux/ --json
+sudo ./aurora --rules ./sigma-rules/rules/linux/ --json
 ```
 
 Output is NDJSON (one JSON object per line). Example:
 
 ```bash
-sudo ./aurora --rules ./sigma-rules/linux/ --json | jq -c .
+sudo ./aurora --rules ./sigma-rules/rules/linux/ --json | jq -c .
 ```
 EOF
 
