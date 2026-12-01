@@ -17,7 +17,7 @@ A package contains:
 - the bundled IOC files (`resources/iocs/`)
 - the systemd unit, the default config and templates
 - the install scripts
-- a snapshot of the SigmaHQ Linux rules (`sigma-rules/linux`), including the Linux-tagged rules from other SigmaHQ folders such as `rules-emerging-threats` in `sigma-rules/linux/linux-tagged`
+- the SigmaHQ Linux rules of the latest SigmaHQ release (`sigma-rules/linux`), with the Linux rules from `rules-emerging-threats` in `sigma-rules/linux/emerging-threats`
 
 Run it in the foreground:
 
@@ -120,13 +120,12 @@ Notes:
 ## Updates with aurora-util
 
 ```bash
-# Latest SigmaHQ rules to /opt/aurora-linux/sigma-rules/rules/linux (the old rules are kept as a backup).
-# Everything in rules/linux is installed. Linux-tagged rules from other folders of the release, such as
-# rules-emerging-threats, go to .../rules/linux/linux-tagged.
+# Rules of the latest SigmaHQ release to /opt/aurora-linux/sigma-rules/rules/linux (the old rules are kept
+# as a backup): all of rules/linux, plus the Linux rules from rules-emerging-threats in .../emerging-threats.
 sudo /opt/aurora-linux/aurora-util update-signatures
 
 # Only rules/linux
-sudo /opt/aurora-linux/aurora-util update-signatures --include-other-linux-rules=false
+sudo /opt/aurora-linux/aurora-util update-signatures --include-emerging-threats=false
 
 # Latest Aurora binary to /opt/aurora-linux/aurora
 sudo /opt/aurora-linux/aurora-util upgrade-aurora
@@ -135,6 +134,8 @@ sudo systemctl restart aurora
 ```
 
 Both commands accept `--version <tag>`, `--dry-run` and `--github-token` (default: the `GITHUB_TOKEN` variable). `upgrade-aurora` replaces only the `aurora` binary, not `aurora-util`, the IOC files or the service files.
+
+`update-signatures` installs the release's source archive, so you get rules of every level, as in the package. Which of them Aurora loads is up to `--min-level`. The default, `info`, loads all of them; `--min-level medium` skips the low and informational ones, for example. `--asset` installs one of the release's packaged archives instead, such as `sigma_core.zip`. SigmaHQ's packaged archives leave out low and informational rules.
 
 ## Scheduled maintenance
 

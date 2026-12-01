@@ -36,21 +36,6 @@ func TestIsLinuxRule(t *testing.T) {
 	}
 }
 
-func TestDestPathForArchiveEntry(t *testing.T) {
-	t.Parallel()
-	cases := map[string]string{
-		"rules-emerging-threats/2025/a.yml":              "rules-emerging-threats/2025/a.yml",
-		"sigma-abc123/rules-emerging-threats/2025/a.yml": "rules-emerging-threats/2025/a.yml",
-		"sigma-abc123/rules-threat-hunting/linux/b.yml":  "rules-threat-hunting/linux/b.yml",
-		"/rules/web/c.yml":                               "rules/web/c.yml",
-	}
-	for in, want := range cases {
-		if got := destPathForArchiveEntry(in); got != want {
-			t.Errorf("destPathForArchiveEntry(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func listFiles(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string
@@ -106,7 +91,7 @@ func makeTarGz(t *testing.T, files map[string]string) string {
 	return path
 }
 
-func TestStageOtherLinuxRulesZip(t *testing.T) {
+func TestStageEmergingThreatRulesZip(t *testing.T) {
 	t.Parallel()
 	archive := makeZip(t, map[string]string{
 		"rules/linux/a.yml":                          linuxRule, // source subdir: handled by the normal extraction
@@ -114,24 +99,24 @@ func TestStageOtherLinuxRulesZip(t *testing.T) {
 		"rules-emerging-threats/2025/lnx.yml":        linuxRule,
 		"rules-emerging-threats/2025/win.yml":        windowsRule,
 		"rules-emerging-threats/2024/more/lnx2.yml":  linuxRule,
-		"rules-threat-hunting/linux/hunt.yml":        linuxRule,
-		"rules/web/odd_tagged_linux.yml":             linuxRule, // any folder counts
+		"rules-threat-hunting/linux/hunt.yml":        linuxRule, // hunting rules are left out
+		"rules-placeholder/linux/ph.yml":             linuxRule,
+		"rules/web/odd_tagged_linux.yml":             linuxRule, // only rules-emerging-threats counts
 		"rules/windows/w.yml":                        windowsRule,
-		"deprecated/old.yml":                         linuxRule, // retired folder
+		"deprecated/old.yml":                         linuxRule,
+		"rules-emerging-threats/deprecated/old.yml":  linuxRule, // retired folder
 		"rules-emerging-threats/2025/deprecated.yml": deprecatedRule,
 		"rules-emerging-threats/readme.md":           "x",
 		"rules-emerging-threats/broken.yml":          "not: [valid yaml",
 	})
 	staged := t.TempDir()
-	n, err := stageOtherLinuxRules(archive, "rules/linux", staged)
+	n, err := stageEmergingThreatRules(archive, "rules/linux", staged)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"linux-tagged/rules-emerging-threats/2024/more/lnx2.yml",
-		"linux-tagged/rules-emerging-threats/2025/lnx.yml",
-		"linux-tagged/rules-threat-hunting/linux/hunt.yml",
-		"linux-tagged/rules/web/odd_tagged_linux.yml",
+		"emerging-threats/2024/more/lnx2.yml",
+		"emerging-threats/2025/lnx.yml",
 	}
 	got := listFiles(t, staged)
 	if n != len(want) || len(got) != len(want) {
@@ -144,63 +129,51 @@ func TestStageOtherLinuxRulesZip(t *testing.T) {
 	}
 }
 
-func TestStageOtherLinuxRulesTarGz(t *testing.T) {
+func TestStageEmergingThreatRulesSourceTarball(t *testing.T) {
 	t.Parallel()
+	// GitHub source archives put everything below "<owner>-<repo>-<sha>/".
 	archive := makeTarGz(t, map[string]string{
-		"sigma-abc123/rules/linux/a.yml":                   linuxRule,
-		"sigma-abc123/rules-emerging-threats/2025/lnx.yml": linuxRule,
-		"sigma-abc123/rules-emerging-threats/2025/win.yml": windowsRule,
+		"SigmaHQ-sigma-abc123/rules/linux/a.yml":                   linuxRule,
+		"SigmaHQ-sigma-abc123/rules-emerging-threats/2025/lnx.yml": linuxRule,
+		"SigmaHQ-sigma-abc123/rules-emerging-threats/2025/win.yml": windowsRule,
+		"SigmaHQ-sigma-abc123/rules-threat-hunting/linux/h.yml":    linuxRule,
+		"SigmaHQ-sigma-abc123/deprecated/linux/old.yml":            linuxRule,
 	})
 	staged := t.TempDir()
-	n, err := stageOtherLinuxRules(archive, "rules/linux", staged)
+	n, err := stageEmergingThreatRules(archive, "rules/linux", staged)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := listFiles(t, staged)
-	if n != 1 || len(got) != 1 || got[0] != "linux-tagged/rules-emerging-threats/2025/lnx.yml" {
+	if n != 1 || len(got) != 1 || got[0] != "emerging-threats/2025/lnx.yml" {
 		t.Fatalf("staged %d, files %v", n, got)
 	}
 }
 
-func TestStageOtherLinuxRulesNoneIsNotAnError(t *testing.T) {
+func TestStageEmergingThreatRulesNoneIsNotAnError(t *testing.T) {
 	t.Parallel()
 	archive := makeZip(t, map[string]string{"rules/linux/a.yml": linuxRule})
-	n, err := stageOtherLinuxRules(archive, "rules/linux", t.TempDir())
+	n, err := stageEmergingThreatRules(archive, "rules/linux", t.TempDir())
 	if err != nil || n != 0 {
-		t.Fatalf("n=%d err=%v, want 0 and no error (core archive has no other Linux rules)", n, err)
+		t.Fatalf("n=%d err=%v, want 0 and no error (archive without rules-emerging-threats)", n, err)
 	}
 }
 
-func TestPreferAllRulesAsset(t *testing.T) {
-	t.Parallel()
-	release := githubRelease{Assets: []githubReleaseAsset{
-		{Name: "sigma_core.zip"},
-		{Name: "sigma_all_rules.zip"},
-		{Name: "sigma_emerging_threats_addon.zip"},
-	}}
-	if got := preferAllRulesAsset(release); got != "sigma_all_rules.zip" {
-		t.Fatalf("got %q", got)
-	}
-	if got := preferAllRulesAsset(githubRelease{Assets: []githubReleaseAsset{{Name: "sigma_core.zip"}}}); got != "" {
-		t.Fatalf("got %q, want empty", got)
-	}
-}
-
-func TestIncludeOtherLinuxRulesDefaults(t *testing.T) {
+func TestIncludeEmergingThreatsDefaults(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
 		opts signaturesOptions
 		want bool
 	}{
-		{"default", signaturesOptions{SourceSubdir: "rules/linux", IncludeOtherLinux: true}, true},
-		{"default, slashes", signaturesOptions{SourceSubdir: "/rules/linux/", IncludeOtherLinux: true}, true},
-		{"default, other subdir", signaturesOptions{SourceSubdir: "rules/windows", IncludeOtherLinux: true}, false},
-		{"explicit off", signaturesOptions{SourceSubdir: "rules/linux", IncludeOtherLinuxSet: true}, false},
-		{"explicit on, other subdir", signaturesOptions{SourceSubdir: "rules/windows", IncludeOtherLinux: true, IncludeOtherLinuxSet: true}, true},
+		{"default", signaturesOptions{SourceSubdir: "rules/linux", IncludeEmergingThreats: true}, true},
+		{"default, slashes", signaturesOptions{SourceSubdir: "/rules/linux/", IncludeEmergingThreats: true}, true},
+		{"default, other subdir", signaturesOptions{SourceSubdir: "rules/windows", IncludeEmergingThreats: true}, false},
+		{"explicit off", signaturesOptions{SourceSubdir: "rules/linux", IncludeEmergingThreatsSet: true}, false},
+		{"explicit on, other subdir", signaturesOptions{SourceSubdir: "rules/windows", IncludeEmergingThreats: true, IncludeEmergingThreatsSet: true}, true},
 	}
 	for _, c := range cases {
-		if got := c.opts.includeOtherLinuxRules(); got != c.want {
+		if got := c.opts.includeEmergingThreats(); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}

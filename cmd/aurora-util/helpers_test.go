@@ -416,6 +416,36 @@ func TestSelectSignatureArchiveAutoDetect(t *testing.T) {
 	}
 }
 
+func TestSelectSignatureArchivePrefersSourceArchive(t *testing.T) {
+	t.Parallel()
+	// SigmaHQ's assets are filtered packages (sigma_all_rules.zip leaves out
+	// low and informational rules), so the source archive wins by default.
+	release := githubRelease{
+		TagName:    "r2026-07-01",
+		TarballURL: "https://api.github.com/repos/SigmaHQ/sigma/tarball/r2026-07-01",
+		Assets: []githubReleaseAsset{
+			{Name: "sigma_all_rules.zip", BrowserDownloadURL: "https://example.test/sigma_all_rules.zip"},
+			{Name: "sigma_core.zip", BrowserDownloadURL: "https://example.test/sigma_core.zip"},
+		},
+	}
+
+	url, label, err := selectSignatureArchive(release, "")
+	if err != nil {
+		t.Fatalf("error = %v", err)
+	}
+	if url != release.TarballURL || label != "tarball_url" {
+		t.Fatalf("url=%q label=%q, want the source tarball", url, label)
+	}
+
+	url, label, err = selectSignatureArchive(release, "sigma_core.zip")
+	if err != nil {
+		t.Fatalf("error = %v", err)
+	}
+	if url != "https://example.test/sigma_core.zip" || label != "sigma_core.zip" {
+		t.Fatalf("explicit asset: url=%q label=%q", url, label)
+	}
+}
+
 func TestSelectSignatureArchiveFallsBackToTarball(t *testing.T) {
 	t.Parallel()
 	release := githubRelease{
@@ -831,6 +861,11 @@ func TestDownloadFileSuccess(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer my-token" {
 			t.Errorf("Authorization = %q, want Bearer my-token", got)
+		}
+		// GitHub's tarball endpoint rejects Accept: application/octet-stream
+		// with 415; it must accept anything.
+		if got := r.Header.Get("Accept"); got != "*/*" {
+			t.Errorf("Accept = %q, want */*", got)
 		}
 		w.Write([]byte("file-content"))
 	}))
