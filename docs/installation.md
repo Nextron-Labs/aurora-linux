@@ -17,7 +17,7 @@ A package contains:
 - the bundled IOC files (`resources/iocs/`)
 - the systemd unit, the default config and templates
 - the install scripts
-- a snapshot of the SigmaHQ Linux rules (`sigma-rules/linux`)
+- a snapshot of the SigmaHQ Linux rules (`sigma-rules/linux`), including the Linux-tagged rules from other SigmaHQ folders such as `rules-emerging-threats` in `sigma-rules/linux/linux-tagged`
 
 Run it in the foreground:
 
@@ -120,8 +120,13 @@ Notes:
 ## Updates with aurora-util
 
 ```bash
-# Latest SigmaHQ rules to /opt/aurora-linux/sigma-rules/rules/linux (the old rules are kept as a backup)
+# Latest SigmaHQ rules to /opt/aurora-linux/sigma-rules/rules/linux (the old rules are kept as a backup).
+# Everything in rules/linux is installed. Linux-tagged rules from other folders of the release, such as
+# rules-emerging-threats, go to .../rules/linux/linux-tagged.
 sudo /opt/aurora-linux/aurora-util update-signatures
+
+# Only rules/linux
+sudo /opt/aurora-linux/aurora-util update-signatures --include-other-linux-rules=false
 
 # Latest Aurora binary to /opt/aurora-linux/aurora
 sudo /opt/aurora-linux/aurora-util upgrade-aurora

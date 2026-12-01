@@ -62,6 +62,39 @@ install -m 0755 scripts/install-maintenance-cron.sh "${package_root}/scripts/ins
 install -m 0644 resources/iocs/filename-iocs.txt "${package_root}/resources/iocs/filename-iocs.txt"
 install -m 0644 resources/iocs/c2-iocs.txt "${package_root}/resources/iocs/c2-iocs.txt"
 cp -a "${SIGMA_REPO_DIR}/rules/linux" "${package_root}/sigma-rules/"
+
+# is_linux_rule succeeds for a Sigma rule file with "product: linux" in its
+# logsource block that is not deprecated or unsupported. It reads the block
+# layout the Sigma repository uses; the same rule set as
+# "aurora-util update-signatures", which parses the YAML.
+is_linux_rule() {
+	awk '
+		/^logsource:/ { in_ls = 1; next }
+		/^[^ \t#-]/  { in_ls = 0 }
+		in_ls && /^[ \t]+product:[ \t]*["'"'"']?[Ll]inux["'"'"']?[ \t]*(#.*)?$/ { found = 1 }
+		/^status:[ \t]*["'"'"']?(deprecated|unsupported)/ { bad = 1 }
+		END { exit !(found && !bad) }
+	' "$1"
+}
+
+# Besides rules/linux, install every other rule in the Sigma repository that is
+# tagged "product: linux" (for example in rules-emerging-threats). They go to
+# sigma-rules/linux/linux-tagged and keep their path, as "aurora-util update-signatures"
+# does.
+other_linux_count=0
+while IFS= read -r -d '' rel_path; do
+	rel_path="${rel_path#./}"
+	if is_linux_rule "${SIGMA_REPO_DIR}/${rel_path}"; then
+		dest="${package_root}/sigma-rules/linux/linux-tagged/${rel_path}"
+		mkdir -p "$(dirname "${dest}")"
+		cp -p "${SIGMA_REPO_DIR}/${rel_path}" "${dest}"
+		other_linux_count=$((other_linux_count + 1))
+	fi
+done < <(cd "${SIGMA_REPO_DIR}" && find . -type f -name '*.yml' \
+	-path './rules*' \
+	-not -path './rules/linux/*' \
+	-not -path '*/deprecated/*' -not -path '*/unsupported/*' -print0)
+echo "Included ${other_linux_count} Linux-tagged rules from outside rules/linux"
 chmod 0755 "${package_root}/aurora"
 if [[ -f "${package_root}/aurora-util" ]]; then
 	chmod 0755 "${package_root}/aurora-util"
@@ -75,7 +108,7 @@ fi
 cat >"${package_root}/sigma-rules/SOURCE.txt" <<EOF
 repo=https://github.com/SigmaHQ/sigma
 commit=${sigma_sha}
-included_path=rules/linux
+included_path=rules/linux,all other rules with product linux
 EOF
 
 if [[ -f "LICENSE" ]]; then
