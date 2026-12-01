@@ -1049,8 +1049,7 @@ func (l *Listener) Close() error {
 
 // ktimeToWall converts a BPF ktime_get_ns() timestamp to wall clock time.
 func (l *Listener) ktimeToWall(ktimeNs uint64) time.Time {
-	wallNs := l.bootNanos + int64(ktimeNs)
-	return time.Unix(0, wallNs)
+	return ktimeWall(ktimeNs, l.bootNanos)
 }
 
 // bootTimeNanos computes the wall-clock time of system boot in nanoseconds.

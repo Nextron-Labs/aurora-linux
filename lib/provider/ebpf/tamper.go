@@ -643,7 +643,7 @@ func (s *TamperSensor) buildAlert(e *bpfTamperEvent, blocked bool) TamperAlert {
 }
 
 func (s *TamperSensor) ktime(ns uint64) time.Time {
-	return time.Unix(0, s.bootNanos+int64(ns))
+	return ktimeWall(ns, s.bootNanos)
 }
 
 func (s *TamperSensor) closeMonitor() {
