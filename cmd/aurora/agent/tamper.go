@@ -87,8 +87,10 @@ func (g *tamperGuard) alert(a ebpfprovider.TamperAlert) {
 
 // startTamperProtection hardens the process and starts the sensors. It never
 // fails startup: problems are logged and the available layers keep running.
-// hostPID is Aurora's pid as the kernel sees it (root pid namespace).
-func (a *Agent) startTamperProtection(mode string, logger *log.Logger, hostPID uint32) {
+// hostPID is Aurora's pid as the kernel sees it (root pid namespace), managerPID
+// its parent's (the service manager's when Aurora runs as a service; 0 if
+// unknown).
+func (a *Agent) startTamperProtection(mode string, logger *log.Logger, hostPID, managerPID uint32) {
 	if mode == TamperOff {
 		return
 	}
@@ -113,6 +115,7 @@ func (a *Agent) startTamperProtection(mode string, logger *log.Logger, hostPID u
 	if err != nil {
 		log.WithError(err).Warn("Tamper sensor unavailable; signal/ptrace/bpf tamper detection disabled")
 	} else {
+		sensor.SetServiceManager(managerPID)
 		g.sensor = sensor
 		if mode == TamperEnforce {
 			if e := sensor.EnforceError(); e != nil {

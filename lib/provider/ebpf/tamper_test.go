@@ -132,6 +132,30 @@ func TestTamperAlertClassification(t *testing.T) {
 	if a := s.buildAlert(e, false); a.Severity != SeverityMedium {
 		t.Fatalf("systemd SIGTERM severity = %s", a.Severity)
 	}
+	// A service manager in a container is not pid 1: it is Aurora's parent.
+	s.SetServiceManager(4300)
+	e = &bpfTamperEvent{Kind: tkSignal, Pid: 4300, Arg: 15}
+	copy(e.Comm[:], "systemd")
+	if a := s.buildAlert(e, false); a.Severity != SeverityMedium || !strings.Contains(a.Message, "service manager") {
+		t.Fatalf("SIGTERM from the parent: %+v", a)
+	}
+	e = &bpfTamperEvent{Kind: tkSignal, Pid: 4301, Arg: 15}
+	if a := s.buildAlert(e, false); a.Severity != SeverityCritical {
+		t.Fatalf("SIGTERM from another process: severity = %s, want critical", a.Severity)
+	}
+	// systemd thaws the unit (writes cgroup.freeze) on every stop and restart.
+	for _, pid := range []uint32{1, 4300} {
+		e = &bpfTamperEvent{Kind: tkControlWrite, Pid: pid}
+		copy(e.Path[:], "/sys/fs/cgroup/system.slice/aurora.service/cgroup.freeze")
+		if a := s.buildAlert(e, false); a.Severity != SeverityMedium || !strings.Contains(a.Message, "service manager") {
+			t.Fatalf("control-file write by the service manager (pid %d): %+v", pid, a)
+		}
+	}
+	e = &bpfTamperEvent{Kind: tkControlWrite, Pid: 4242}
+	copy(e.Path[:], "/sys/fs/cgroup/system.slice/aurora.service/cgroup.freeze")
+	if a := s.buildAlert(e, false); a.Severity != SeverityCritical {
+		t.Fatalf("control-file write by another process: severity = %s, want critical", a.Severity)
+	}
 	// LSM stream: kinds are mapped before buildAlert; reports blocked=true.
 	e = &bpfTamperEvent{Kind: lsmKinds[3], Pid: 9, Arg: 30}
 	a = s.buildAlert(e, true)

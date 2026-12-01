@@ -175,7 +175,7 @@ func (a *Agent) Run() error {
 
 	// Aurora's pid as the kernel sees it (differs inside a pid namespace);
 	// all BPF self-exclusion and protection maps are keyed by it.
-	hostPID, err := ebpfprovider.DiscoverHostPID()
+	hostPID, managerPID, err := ebpfprovider.DiscoverHostPIDs()
 	if err != nil {
 		log.WithError(err).Debug("Host pid discovery failed; assuming no pid namespace")
 	}
@@ -248,7 +248,7 @@ func (a *Agent) Run() error {
 		}()
 	}
 
-	a.startTamperProtection(tamperMode, sigmaLogger, hostPID)
+	a.startTamperProtection(tamperMode, sigmaLogger, hostPID, managerPID)
 
 	// Start event collection in goroutines
 	a.providers.Add(1)

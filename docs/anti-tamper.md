@@ -13,9 +13,9 @@ Aurora treats attempts to stop or blind it as events of their own. Tamper alerts
 
 | Attempt | `detect` | `enforce` |
 |---|---|---|
-| Any signal to Aurora: `kill`, signals to single threads or process groups, `pidfd_send_signal`, SIGIO via `F_SETOWN` | Alert. Fatal and stopping signals are critical; SIGTERM from systemd is medium. | Denied, except from pid 1 and Aurora's parent, so `systemctl stop` and `docker stop` still work |
+| Any signal to Aurora: `kill`, signals to single threads or process groups, `pidfd_send_signal`, SIGIO via `F_SETOWN` | Alert. Fatal and stopping signals are critical; SIGTERM from the service manager (pid 1 or Aurora's parent) is medium. | Denied, except from pid 1 and Aurora's parent, so `systemctl stop` and `docker stop` still work |
 | Debugging or reading its memory: `ptrace`, `process_vm_readv/writev`, `/proc/PID/mem`, `pidfd_getfd` | Alert | Denied |
-| Changing its cgroup (`cgroup.kill`, `cgroup.freeze`, `memory.max`, ...), its `oom_score_adj`, or its CPU and I/O priority | Alert | Denied, except from pid 1 and the parent |
+| Changing its cgroup (`cgroup.kill`, `cgroup.freeze`, `memory.max`, ...), its `oom_score_adj`, or its CPU and I/O priority | Critical alert; medium for the service manager (pid 1 or Aurora's parent), which writes `cgroup.freeze` on every stop and restart | Denied, except from pid 1 and the parent |
 | Getting a handle to Aurora's own BPF programs, maps or links (the only way to detach or alter them) | Critical alert | Denied. Other software's BPF objects are not affected. |
 | Loading or attaching other tracing eBPF programs (kprobe, tracepoint, fentry, LSM, perf_event, ...) | Alert, plus an inventory scan every 10 seconds | Denied, except for pid 1 |
 | Foreign eBPF programs that call `bpf_probe_write_user`, `bpf_override_return` or `bpf_send_signal` | Critical alert | (see the row above) |
@@ -50,7 +50,7 @@ Without BPF-LSM, Aurora logs a warning and stays in `detect` mode.
 
 ## Limits
 
-- A root attacker can still run `systemctl stop aurora`, move Aurora to another cgroup, edit the unit or replace the binary. Aurora alerts where it can see this (SIGTERM from pid 1, the unclean-exit marker). `RefuseManualStop=yes` in the unit tightens this.
+- A root attacker can still run `systemctl stop aurora`, move Aurora to another cgroup, edit the unit or replace the binary. Aurora alerts where it can see this (a medium alert for the service manager's SIGTERM and cgroup writes, the unclean-exit marker). `RefuseManualStop=yes` in the unit tightens this.
 - The kernel's own BPF and LSM can only be fully protected with Secure Boot and kernel lockdown.
 - In `detect` mode, a SIGKILL can stop Aurora before its alert is written. The `unclean-previous-exit` alert on the next start covers that.
 - On kernels without fentry, Aurora falls back to syscall tracepoints and misses signals to single threads and process groups. See [Kernel support](detection.md#kernel-support).
