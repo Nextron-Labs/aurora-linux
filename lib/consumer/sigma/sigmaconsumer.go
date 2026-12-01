@@ -28,6 +28,9 @@ type SigmaConsumer struct {
 	noCollapse bool
 
 	services map[string]bool
+	// fieldKnown reports whether the enabled event sources can emit a field for
+	// rules of a logsource service; nil disables the field check.
+	fieldKnown func(service, field string) bool
 	// ruleServices[i] is the lower-cased logsource service of ruleset.Rules[i]
 	// ("" = no service: sees every event).
 	ruleServices []string
@@ -95,6 +98,11 @@ type Config struct {
 	// sources provide (nil = auditd only). Rules for other services are
 	// excluded as never matching.
 	LogsourceServices []string
+	// FieldKnown reports whether the enabled event sources can emit field for
+	// rules of the given logsource service. A rule that needs a field no source
+	// emits can never match, so it is excluded and reported. Nil disables the
+	// field check.
+	FieldKnown func(service, field string) bool
 	// StrictRules makes initialization fail if any rule is excluded or skipped.
 	StrictRules bool
 }
@@ -125,6 +133,7 @@ func New(cfg Config) *SigmaConsumer {
 
 	return &SigmaConsumer{
 		services:      services,
+		fieldKnown:    cfg.FieldKnown,
 		throttles:     make(map[string]*rate.Limiter),
 		ruleLevels:    make(map[string]string),
 		ruleMeta:      make(map[string]ruleMetadata),

@@ -1,8 +1,12 @@
+// Modified by Nextron Systems GmbH, 2026. Original: github.com/markuskont/go-sigma-rule-engine v0.3.0 (Apache-2.0). See README.md.
+
 package sigma
 
 import (
 	"fmt"
 	"os"
+	"sort"
+	"strings"
 )
 
 // Config is used as argument to creating a new ruleset
@@ -41,6 +45,30 @@ type Ruleset struct {
 	root  []string
 
 	Total, Ok, Failed, Unsupported int
+
+	// Skipped names every rule file that did not load and says why. It has one
+	// entry per file counted in Failed or Unsupported, sorted by path.
+	// Aurora patch: upstream only reports the counts.
+	Skipped []SkippedRule
+}
+
+// SkippedRule describes a rule file that did not load.
+type SkippedRule struct {
+	// Path is the rule file.
+	Path string
+	// ID and Title come from the rule, and are empty if the file is not valid YAML.
+	ID, Title string
+	// Reason is a one-line explanation.
+	Reason string
+	// Unsupported is true if the rule uses a construct the engine does not
+	// support (counted in Ruleset.Unsupported), false if it is broken (counted
+	// in Ruleset.Failed).
+	Unsupported bool
+}
+
+// oneLine collapses an error message to a single line.
+func oneLine(err error) string {
+	return strings.Join(strings.Fields(err.Error()), " ")
 }
 
 // NewRuleset instanciates a Ruleset object
@@ -53,11 +81,15 @@ func NewRuleset(c Config) (*Ruleset, error) {
 		return nil, err
 	}
 	var fail, unsupp int
+	var skipped []SkippedRule
 	rules, err := NewRuleList(files, !c.FailOnYamlParse, c.NoCollapseWS)
 	if err != nil {
 		switch e := err.(type) {
 		case ErrBulkParseYaml:
 			fail += len(e.Errs)
+			for _, pe := range e.Errs {
+				skipped = append(skipped, SkippedRule{Path: pe.Path, Reason: "invalid YAML: " + oneLine(pe.Err)})
+			}
 		default:
 			return nil, err
 		}
@@ -67,20 +99,28 @@ loop:
 	for _, raw := range rules {
 		if raw.Multipart {
 			unsupp++
+			skipped = append(skipped, SkippedRule{
+				Path: raw.Path, ID: raw.ID, Title: raw.Title, Unsupported: true,
+				Reason: "multi-document YAML is not supported",
+			})
 			continue loop
 		}
 		tree, err := NewTree(raw)
 		if err != nil {
+			sk := SkippedRule{Path: raw.Path, ID: raw.ID, Title: raw.Title, Reason: oneLine(err)}
 			switch err.(type) {
 			case ErrUnsupportedToken, *ErrUnsupportedToken:
 				unsupp++
+				sk.Unsupported = true
 			default:
 				fail++
 			}
+			skipped = append(skipped, sk)
 			continue loop
 		}
 		set = append(set, tree)
 	}
+	sort.SliceStable(skipped, func(i, j int) bool { return skipped[i].Path < skipped[j].Path })
 	return &Ruleset{
 		root:        c.Directory,
 		Rules:       set,
@@ -88,6 +128,7 @@ loop:
 		Ok:          len(set),
 		Unsupported: unsupp,
 		Total:       len(files),
+		Skipped:     skipped,
 	}, nil
 }
 

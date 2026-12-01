@@ -1,3 +1,5 @@
+// Modified by Nextron Systems (Aurora patch: selection_* keyword lists).
+
 package sigma
 
 import (
@@ -193,7 +195,13 @@ func extractAndBuildBranches(d Detection, g *glob.Glob, noCollapseWS bool) ([]Br
 	}
 	rules := make(NodeSimpleAnd, len(vals))
 	for i, v := range vals {
-		b, err := newRuleFromIdent(v, identSelection, noCollapseWS)
+		// Aurora patch: a "selection_*" ident holding plain strings is a
+		// keyword list, not a field selection.
+		kind := identSelection
+		if k := reflectIdentKind(v); k == identKeyword {
+			kind = identKeyword
+		}
+		b, err := newRuleFromIdent(v, kind, noCollapseWS)
 		if err != nil {
 			return nil, err
 		}

@@ -360,10 +360,10 @@ func TestShouldExcludeEventMatchesParentFields(t *testing.T) {
 		id:     provider.EventIdentifier{ProviderName: "LinuxEBPF", EventID: 1},
 		source: "LinuxEBPF:ProcessExec",
 		fields: enrichment.DataFieldsMap{
-			"Image":              enrichment.NewStringValue("/usr/bin/bash"),
-			"CommandLine":        enrichment.NewStringValue("bash"),
-			"ParentImage":        enrichment.NewStringValue("/usr/lib/systemd/systemd"),
-			"ParentCommandLine":  enrichment.NewStringValue("/usr/lib/systemd/systemd"),
+			"Image":             enrichment.NewStringValue("/usr/bin/bash"),
+			"CommandLine":       enrichment.NewStringValue("bash"),
+			"ParentImage":       enrichment.NewStringValue("/usr/lib/systemd/systemd"),
+			"ParentCommandLine": enrichment.NewStringValue("/usr/lib/systemd/systemd"),
 		},
 	}
 

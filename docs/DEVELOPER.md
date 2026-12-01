@@ -309,7 +309,7 @@ Fields: `Image`, `User`, `ProcessId`, `BpfCommand`, `BpfProgramType`,
 | Package | Import Path | Purpose |
 |---------|------------|---------|
 | cilium/ebpf v0.22 | `github.com/cilium/ebpf` | Pure-Go eBPF: load BPF programs, ring buffer, maps. No CGO. |
-| go-sigma-rule-engine v0.3 | `third_party/go-sigma-rule-engine` | Sigma rule parsing and evaluation. Vendored copy of `github.com/markuskont/go-sigma-rule-engine` with a case-insensitive matching patch. Apache-2.0. |
+| go-sigma-rule-engine v0.3 | `third_party/go-sigma-rule-engine` | Sigma rule parsing and evaluation. Vendored copy of `github.com/markuskont/go-sigma-rule-engine` with Aurora patches (case-insensitive matching, rule-loading fixes, `not` semantics). Apache-2.0. |
 | logrus v1.9 | `github.com/sirupsen/logrus` | Structured logging. |
 | cobra v1.10 | `github.com/spf13/cobra` | CLI framework. |
 | golang-lru/v2 v2.0 | `github.com/hashicorp/golang-lru/v2` | LRU caches (correlator + user cache). |
@@ -429,16 +429,16 @@ Every package has tests. Notable ones:
 | `lib/consumer/ioc/*_test.go` | IOC parsing, filename index, matching, bundled IOC files |
 | `lib/provider/audit/*_test.go`, `lib/provider/syslog/syslog_test.go` | auditd log parsing and tailing (rotation, truncation), syslog parsing and service mapping |
 | `cmd/aurora/...`, `cmd/aurora-util/...` | Flag/config handling, validation, output sinks, update helpers |
-| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go` for the patch |
+| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go`, `not_test.go`, `skipped_test.go`, `possible_test.go` and `fast_matchers_test.go` for the patches |
 
 ### Tests that need extra setup
 
 - `TestAuditRecordsTriggerSigmaAuditdRules` needs the SigmaHQ
   `rules/linux/auditd` folder: `AURORA_SIGMA_AUDITD_RULES=/path/to/sigma/rules/linux/auditd`
   (default `~/sigma/rules/linux/auditd`). It skips otherwise, so it **does
-  not run in CI**. Rules that the engine cannot load are listed in
-  `upstreamEngineGaps` and only logged. Extend the scenarios when new rules
-  appear upstream.
+  not run in CI**. Rules that the engine cannot evaluate would be listed in
+  `upstreamEngineGaps` and only logged; it is empty now. Extend the scenarios
+  when new rules appear upstream.
 - `AURORA_BENCH_RULES` points the auditd benchmark in the same file at a rule
   folder.
 - `TestLiveTamper` loads the real BPF programs:
@@ -505,23 +505,39 @@ per-program services such as `sshd`). Rules without a service see every event.
 `Config.LogsourceServices` tells the consumer which services are collected;
 rules for others are excluded at startup.
 
-### Sigma engine (`third_party/go-sigma-rule-engine`, upstream v0.3.0 + case patch)
+### Sigma engine (`third_party/go-sigma-rule-engine`, upstream v0.3.0 + Aurora patches)
 
 The engine is vendored as an in-repo package (no `replace` directive). It is
-upstream v0.3.0 with a case-sensitivity patch, detailed in its README: string
+upstream v0.3.0 with Aurora patches, detailed in its README: string
 matching is case-insensitive (ASCII-only folding) as the Sigma specification
 requires, `|cased` restores case-sensitive matching, `|re|i`, `|re|m`, `|re|s`
 become Go inline regex flags, and values written as `/.../` are plain values
 instead of upstream's case-sensitive regex shortcut. `newRuleFieldPattern` in `matchdetails.go` mirrors these
 rules for match evidence; keep the two in sync.
 
-Remaining gaps compared with Sigma semantics:
-rules using `|all` keyword maps, integer keywords, `selection_*` keyword lists or
-`---` inside a reference URL fail to load (counted in the "failed"/"unsupported"
-startup log fields; about 6% of the SigmaHQ Linux rules); `selection and not
-filter` does not match when the event lacks the filter field. Rules excluded by
-logsource (product/service) are reported at startup; `--strict-rules` fails
-startup on any excluded or unloadable rule.
+The engine also loads `|all` keyword maps, integer keywords, `selection_*`
+keyword lists and rules that contain `---` inside a value, supports `|cidr`,
+and treats `not` over fields the event lacks as true, so `selection and not
+filter` fires when the event has no filter field. `evalBranchForEvidence` in
+`matchdetails.go` re-implements `NodeNot` for match evidence and must agree
+with `NodeNot.Match`. All 211 SigmaHQ `rules/linux` rules load.
+
+Wildcard-free and `*`-only string values use `ContainsPattern` and
+`StarPattern` instead of the glob engine; `describeStringMatcherPatterns` in
+`matchdetails.go` reports all three as `<glob>` so evidence is unchanged.
+`fast_matchers_test.go` checks them against the glob engine and an independent
+reference matcher over millions of random inputs.
+
+`Tree.CanMatch` and `Tree.MissingFields` check a rule against the fields an
+event source can emit. The consumer's `Config.FieldKnown` (built by
+`fieldCatalog` in `cmd/aurora/agent/agent.go` from `lib/provider/ebpf/fields.go`
+and the syslog provider's `KnownFields`) excludes rules that need a field no
+enabled source emits. When a provider starts emitting a new field, add it to
+the catalog, or rules that use it are excluded. `TestAuditRecordsTriggerSigmaAuditdRules`
+runs with the check on, so a catalog gap for an auditd rule fails it.
+
+Rules excluded by logsource (product/service) or by field are reported at
+startup; `--strict-rules` fails startup on any excluded or unloadable rule.
 
 ### Security-hook file/network monitor (`bpf/audit_hooks.c`, `audit_hooks.go`, `watch_registry.go`)
 
@@ -650,11 +666,9 @@ maintenance tooling. The open items below were checked against the code on
 
 ### Sigma engine
 
-- About 6% of the SigmaHQ Linux rules fail to load (see section 9).
-- `selection and not filter` does not fire when the event lacks the filter
-  field.
-- The startup log counts failed and unsupported rules but does not name
-  them.
+- The syslog input does not parse key=value pairs out of sudo log lines, so
+  `lnx_sudo_exploit_cve_2019_14287` (it tests a `USER` field) is excluded as
+  never matching. Parsing them in `lib/provider/syslog` would make it work.
 
 ### DestinationHostname via DNS correlation
 

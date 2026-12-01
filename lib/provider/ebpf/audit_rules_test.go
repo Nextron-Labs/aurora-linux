@@ -22,17 +22,13 @@ import (
 // overridden with AURORA_SIGMA_AUDITD_RULES. The tests skip if it is absent.
 
 // upstreamEngineGaps lists SigmaHQ auditd rules that the vendored engine
-// (upstream go-sigma-rule-engine v0.3.0 plus the case-sensitivity patch)
-// cannot evaluate on these scenarios. They are not required to
-// trigger; if the engine ever handles them the test just logs it.
-var upstreamEngineGaps = map[string]bool{
-	"binary_padding":         true,
-	"find_cred_in_files":     true,
-	"masquerading_crond":     true,
-	"screencaputre_xwd":      true,
-	"system_shutdown_reboot": true,
-	"system_info_discovery2": true,
-}
+// cannot evaluate on these scenarios. They are not required to trigger; if
+// the engine ever handles them the test just logs it. It is empty now: the
+// six rules that upstream go-sigma-rule-engine v0.3.0 could not load
+// (binary_padding, find_cred_in_files, masquerading_crond,
+// screencaputre_xwd, system_shutdown_reboot, system_info_discovery2) load
+// and trigger with the Aurora copy of the engine.
+var upstreamEngineGaps = map[string]bool{}
 
 func auditRulesDir(t *testing.T) string {
 	t.Helper()
@@ -228,9 +224,15 @@ func TestAuditRecordsTriggerSigmaAuditdRules(t *testing.T) {
 	dir := auditRulesDir(t)
 	titles := ruleTitles(t, dir)
 
-	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true})
+	// FieldKnown is on, so a rule that needs a field outside the audit field
+	// catalog (IsAuditStyleField) would be excluded here and fail the test.
+	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true,
+		FieldKnown: func(_, field string) bool { return IsAuditStyleField(field) }})
 	if err := c.InitializeWithRules([]string{dir}); err != nil {
 		t.Fatalf("loading rules: %v", err)
+	}
+	for _, ex := range c.Excluded() {
+		t.Errorf("rule %q excluded as never matching: %s", ex.Title, ex.Reason)
 	}
 
 	covered := map[string]bool{}

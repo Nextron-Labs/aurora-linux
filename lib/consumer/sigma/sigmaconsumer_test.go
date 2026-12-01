@@ -686,3 +686,151 @@ func toStringSetFromAnySlice(value interface{}) map[string]struct{} {
 	}
 	return out
 }
+
+// A "selection and not filter" rule must alert, with match evidence, when the
+// event has no filter field at all. The engine used to treat that as "rule not
+// applicable" and stay silent.
+func TestSelectionAndNotFilterAlertsWhenFilterFieldIsAbsent(t *testing.T) {
+	ruleDir := t.TempDir()
+	writeRuleFile(t, ruleDir, "whoami_not_bash.yml", `title: Whoami Not From Bash
+id: 6f2b3e9a-3c1d-4f0e-9b61-2d7c5a8e4a10
+status: test
+description: Whoami outside of an interactive shell
+author: Unit Tester
+date: 2026-02-01
+level: medium
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    Image|endswith: "/whoami"
+  filter:
+    ParentImage|endswith: "/bash"
+  condition: selection and not filter
+`)
+
+	cases := []struct {
+		name      string
+		fields    enrichment.DataFieldsMap
+		wantAlert bool
+	}{
+		{"filter field absent", enrichment.DataFieldsMap{
+			"Image": enrichment.NewStringValue("/usr/bin/whoami"),
+		}, true},
+		{"filter field present and matching", enrichment.DataFieldsMap{
+			"Image":       enrichment.NewStringValue("/usr/bin/whoami"),
+			"ParentImage": enrichment.NewStringValue("/bin/bash"),
+		}, false},
+		{"filter field present and not matching", enrichment.DataFieldsMap{
+			"Image":       enrichment.NewStringValue("/usr/bin/whoami"),
+			"ParentImage": enrichment.NewStringValue("/usr/sbin/sshd"),
+		}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			logger := log.New()
+			logger.SetOutput(&out)
+			logger.SetFormatter(&log.JSONFormatter{DisableTimestamp: true, DisableHTMLEscape: true})
+			consumer := New(Config{Logger: logger, MinLevel: "info"})
+			if err := consumer.InitializeWithRules([]string{ruleDir}); err != nil {
+				t.Fatalf("InitializeWithRules() error = %v", err)
+			}
+			event := &testEvent{ts: time.Unix(1700000000, 0).UTC(), fields: c.fields}
+			if err := consumer.HandleEvent(event); err != nil {
+				t.Fatalf("HandleEvent() error = %v", err)
+			}
+			if !c.wantAlert {
+				if bytes.Contains(out.Bytes(), []byte("Whoami Not From Bash")) {
+					t.Fatalf("unexpected alert: %s", out.String())
+				}
+				return
+			}
+			var logged map[string]interface{}
+			if err := json.Unmarshal(out.Bytes(), &logged); err != nil {
+				t.Fatalf("no alert was logged (%v): %q", err, out.String())
+			}
+			fields := toStringSetFromAnySlice(logged["sigma_match_fields"])
+			if _, ok := fields["Image"]; !ok {
+				t.Fatalf("alert has no match evidence for Image: %#v", logged["sigma_match_fields"])
+			}
+		})
+	}
+}
+
+// Integer ports, |cidr and "not 1 of filter_*" together, as in SigmaHQ's
+// "Potential Malware Callback" rule: connections to listed ports alert unless
+// the destination is a local or private address.
+func TestCallbackPortRuleWithCIDRFilter(t *testing.T) {
+	ruleDir := t.TempDir()
+	writeRuleFile(t, ruleDir, "callback_port.yml", `title: Callback Port To Public Address
+id: 0b5c1d2e-7a41-4c0e-8f3a-9d6b2e1c7f55
+status: test
+description: Outbound connection to a typical callback port, local ranges excluded
+author: Unit Tester
+date: 2026-02-01
+level: high
+logsource:
+  product: linux
+  category: network_connection
+detection:
+  selection:
+    Initiated: 'true'
+    DestinationPort:
+      - 4444
+      - 8531
+  filter_main_local_ranges:
+    DestinationIp|cidr:
+      - '127.0.0.0/8'
+      - '10.0.0.0/8'
+      - '172.16.0.0/12'
+      - '::1/128'
+      - 'fc00::/7'
+  condition: selection and not 1 of filter_main_*
+`)
+	cases := []struct {
+		name            string
+		initiated, port string
+		ip              string // empty: the event has no DestinationIp field
+		wantAlert       bool
+	}{
+		{"public IPv4, listed port", "true", "4444", "8.8.8.8", true},
+		{"second listed port", "true", "8531", "8.8.8.8", true},
+		{"private 10/8", "true", "4444", "10.1.1.1", false},
+		{"loopback", "true", "4444", "127.0.0.1", false},
+		{"last address of 172.16/12", "true", "4444", "172.31.255.255", false},
+		{"first address after 172.16/12", "true", "4444", "172.32.0.1", true},
+		{"public IPv6", "true", "4444", "2606:4700::1111", true},
+		{"IPv6 loopback", "true", "4444", "::1", false},
+		{"IPv6 unique local", "true", "4444", "fd00::5", false},
+		{"unlisted port", "true", "80", "8.8.8.8", false},
+		{"inbound connection", "false", "4444", "8.8.8.8", false},
+		{"no DestinationIp field", "true", "4444", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			logger := log.New()
+			logger.SetOutput(&out)
+			logger.SetFormatter(&log.JSONFormatter{DisableTimestamp: true, DisableHTMLEscape: true})
+			consumer := New(Config{Logger: logger, MinLevel: "info"})
+			if err := consumer.InitializeWithRules([]string{ruleDir}); err != nil {
+				t.Fatalf("InitializeWithRules() error = %v", err)
+			}
+			fields := enrichment.DataFieldsMap{
+				"Initiated":       enrichment.NewStringValue(c.initiated),
+				"DestinationPort": enrichment.NewStringValue(c.port),
+			}
+			if c.ip != "" {
+				fields["DestinationIp"] = enrichment.NewStringValue(c.ip)
+			}
+			if err := consumer.HandleEvent(&testEvent{ts: time.Unix(1700000000, 0).UTC(), fields: fields}); err != nil {
+				t.Fatalf("HandleEvent() error = %v", err)
+			}
+			if got := bytes.Contains(out.Bytes(), []byte("Callback Port To Public Address")); got != c.wantAlert {
+				t.Fatalf("alert = %v, want %v (log: %s)", got, c.wantAlert, out.String())
+			}
+		})
+	}
+}

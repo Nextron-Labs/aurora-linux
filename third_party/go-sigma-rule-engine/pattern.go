@@ -4,8 +4,10 @@ package sigma
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gobwas/glob"
 )
@@ -20,6 +22,7 @@ const (
 	TextPatternAll
 	TextPatternRegex
 	TextPatternKeyword
+	TextPatternCIDR
 )
 
 // func isValidSpecifier(in string) bool {
@@ -179,6 +182,12 @@ func NewStringMatcher(
 	for _, p := range patterns {
 		//process modifiers first
 		switch mod {
+		case TextPatternCIDR: // IP address in network (Sigma |cidr)
+			prefix, err := netip.ParsePrefix(strings.TrimSpace(p))
+			if err != nil {
+				return nil, fmt.Errorf("invalid cidr %q: %w", p, err)
+			}
+			matcher = append(matcher, CIDRPattern{Prefix: prefix.Masked()})
 		case TextPatternRegex: //regex per spec
 			re, err := regexp.Compile(p)
 			if err != nil {
@@ -186,18 +195,11 @@ func NewStringMatcher(
 			}
 			matcher = append(matcher, RegexPattern{Re: re})
 		case TextPatternContains: //contains: puts * wildcards around the values, such that the value is matched anywhere in the field.
-			p = handleWhitespace(p, noCollapseWS)
-			// In this condition, we need to ensure single backslashes, etc... are escaped correctly before throwing the globs on either side
-			p = escapeSigmaForGlob(p)
-			p = "*" + p + "*"
-			if lower {
-				p = asciiLower(p)
-			}
-			globNG, err := glob.Compile(p)
+			m, err := newContainsMatcher(p, lower, noCollapseWS)
 			if err != nil {
 				return nil, err
 			}
-			matcher = append(matcher, GlobPattern{Glob: &globNG, Lowercase: lower, NoCollapseWS: noCollapseWS})
+			matcher = append(matcher, m)
 		case TextPatternSuffix:
 			p = handleWhitespace(p, noCollapseWS)
 			matcher = append(matcher, SuffixPattern{Token: p, Lowercase: lower, NoCollapseWS: noCollapseWS})
@@ -215,20 +217,18 @@ func NewStringMatcher(
 				//to be a regex, always process it as a 'contains' style glob (can appear anywhere...)
 				//this is due, I believe, on how keywords are generally handled, where it is likely a random
 				//string or event long message that may have additional detail/etc...
-				p = handleWhitespace(p, noCollapseWS)
-				// In this condition, we need to ensure single backslashes, etc... are escaped correctly before throwing the globs on either side
-				p = escapeSigmaForGlob(p)
-				p = "*" + p + "*"
-				if lower {
-					p = asciiLower(p)
-				}
-				globNG, err := glob.Compile(p)
+				m, err := newContainsMatcher(p, lower, noCollapseWS)
 				if err != nil {
 					return nil, err
 				}
-				matcher = append(matcher, GlobPattern{Glob: &globNG, Lowercase: lower, NoCollapseWS: noCollapseWS})
+				matcher = append(matcher, m)
 			} else if strings.Contains(p, "*") {
 				p = handleWhitespace(p, noCollapseWS)
+				if isStarOnlyPattern(p) {
+					// Aurora patch: only "*" wildcards, so no glob engine is needed.
+					matcher = append(matcher, newStarPattern(p, lower, noCollapseWS))
+					continue
+				}
 				//Do NOT call QuoteMeta here as we're assuming the author knows what they're doing...
 				p = escapeSigmaForGlob(p)
 				if lower {
@@ -309,11 +309,11 @@ func optimizeStringMatchers(s []StringMatcher) []StringMatcher {
 	literals := make([]StringMatcher, 0)
 	for _, pat := range s {
 		switch pat.(type) {
-		case ContentPattern, PrefixPattern, SuffixPattern:
+		case ContentPattern, PrefixPattern, SuffixPattern, ContainsPattern, StarPattern:
 			literals = append(literals, pat)
 		case GlobPattern:
 			globs = append(globs, pat)
-		case RegexPattern:
+		case RegexPattern, CIDRPattern:
 			re = append(re, pat)
 		}
 	}
@@ -403,6 +403,192 @@ func asciiLower(s string) string {
 		}
 	}
 	return s
+}
+
+// newContainsMatcher builds the matcher for a value that may appear anywhere
+// in the field: a "|contains" value or a keyword. Aurora patch: a value
+// without glob wildcards gets a ContainsPattern, and one with only "*"
+// wildcards a StarPattern; both fold case like the other literal matchers.
+// Anything else (?, [], {}, backslash escapes) goes through the glob engine as
+// before.
+func newContainsMatcher(p string, lower, noCollapseWS bool) (StringMatcher, error) {
+	p = handleWhitespace(p, noCollapseWS)
+	if isLiteralPattern(p) {
+		if lower {
+			p = asciiLower(p)
+		}
+		return ContainsPattern{Token: p, Lowercase: lower, NoCollapseWS: noCollapseWS}, nil
+	}
+	if isStarOnlyPattern(p) {
+		return newStarPattern("*"+p+"*", lower, noCollapseWS), nil
+	}
+	// In this condition, we need to ensure single backslashes, etc... are escaped correctly before throwing the globs on either side
+	p = escapeSigmaForGlob(p)
+	p = "*" + p + "*"
+	if lower {
+		p = asciiLower(p)
+	}
+	globNG, err := glob.Compile(p)
+	if err != nil {
+		return nil, err
+	}
+	return GlobPattern{Glob: &globNG, Lowercase: lower, NoCollapseWS: noCollapseWS}, nil
+}
+
+// canBypassGlob reports whether a byte-wise matcher gives the same answer as
+// the glob engine for p apart from the characters it checks itself. The glob
+// engine works on runes and reads an invalid byte of the event as U+FFFD, so a
+// value that is not valid UTF-8, or that contains U+FFFD, stays on the glob engine.
+func canBypassGlob(p string) bool {
+	return utf8.ValidString(p) && !strings.ContainsRune(p, utf8.RuneError)
+}
+
+// isLiteralPattern reports whether p has no wildcard and no escape, so it is
+// matched as plain text.
+func isLiteralPattern(p string) bool {
+	return !strings.ContainsAny(p, "*?[]{}\\") && canBypassGlob(p)
+}
+
+// isStarOnlyPattern reports whether the only glob feature in p is "*".
+func isStarOnlyPattern(p string) bool {
+	return !strings.ContainsAny(p, "?[]{}\\") && canBypassGlob(p)
+}
+
+// ContainsPattern matches a literal token anywhere in the value. With Lowercase
+// it folds ASCII letters only, like ContentPattern, and Token is already lower
+// case.
+type ContainsPattern struct {
+	Token        string
+	Lowercase    bool
+	NoCollapseWS bool
+}
+
+// StringMatch implements StringMatcher
+func (c ContainsPattern) StringMatch(msg string) bool {
+	msg = handleWhitespace(msg, c.NoCollapseWS)
+	return indexToken(msg, c.Token, c.Lowercase) >= 0
+}
+
+// StarPattern matches a value made of literal parts separated by "*", such as
+// "*/bin/*sh" or "/tmp/*.sh". Parts are in order and do not overlap. The first
+// part must start the value if AnchorStart is set, and the last must end it if
+// AnchorEnd is set. With Lowercase it folds ASCII letters only, and Parts are
+// already lower case.
+type StarPattern struct {
+	Parts                  []string
+	AnchorStart, AnchorEnd bool
+	Lowercase              bool
+	NoCollapseWS           bool
+}
+
+// newStarPattern splits p, which has no glob feature but "*", into its parts.
+func newStarPattern(p string, lower, noCollapseWS bool) StarPattern {
+	sp := StarPattern{
+		AnchorStart:  !strings.HasPrefix(p, "*"),
+		AnchorEnd:    !strings.HasSuffix(p, "*"),
+		Lowercase:    lower,
+		NoCollapseWS: noCollapseWS,
+	}
+	for _, part := range strings.Split(p, "*") {
+		if part == "" {
+			continue
+		}
+		if lower {
+			part = asciiLower(part)
+		}
+		sp.Parts = append(sp.Parts, part)
+	}
+	return sp
+}
+
+// StringMatch implements StringMatcher
+func (s StarPattern) StringMatch(msg string) bool {
+	msg = handleWhitespace(msg, s.NoCollapseWS)
+	parts := s.Parts
+	if s.AnchorStart && len(parts) > 0 {
+		first := parts[0]
+		if !hasPrefixToken(msg, first, s.Lowercase) {
+			return false
+		}
+		msg = msg[len(first):]
+		parts = parts[1:]
+	}
+	if s.AnchorEnd && len(parts) > 0 {
+		last := parts[len(parts)-1]
+		if !hasSuffixToken(msg, last, s.Lowercase) {
+			return false
+		}
+		msg = msg[:len(msg)-len(last)]
+		parts = parts[:len(parts)-1]
+	}
+	for _, part := range parts {
+		i := indexToken(msg, part, s.Lowercase)
+		if i < 0 {
+			return false
+		}
+		msg = msg[i+len(part):]
+	}
+	return true
+}
+
+// hasPrefixToken, hasSuffixToken and indexToken compare with ASCII-only case
+// folding if fold is set. token is already lower case in that case.
+func hasPrefixToken(s, token string, fold bool) bool {
+	if !fold {
+		return strings.HasPrefix(s, token)
+	}
+	return len(s) >= len(token) && asciiEqualFold(s[:len(token)], token)
+}
+
+func hasSuffixToken(s, token string, fold bool) bool {
+	if !fold {
+		return strings.HasSuffix(s, token)
+	}
+	return len(s) >= len(token) && asciiEqualFold(s[len(s)-len(token):], token)
+}
+
+func indexToken(s, token string, fold bool) int {
+	if !fold {
+		return strings.Index(s, token)
+	}
+	n := len(token)
+	if n == 0 {
+		return 0
+	}
+	first := token[0]
+	for i := 0; i+n <= len(s); i++ {
+		if asciiLowerByte(s[i]) != first {
+			continue
+		}
+		j := 1
+		for j < n && asciiLowerByte(s[i+j]) == token[j] {
+			j++
+		}
+		if j == n {
+			return i
+		}
+	}
+	return -1
+}
+
+// CIDRPattern matches an IP address (IPv4, IPv6, IPv4-mapped IPv6, with
+// an optional zone or brackets) inside a network.
+type CIDRPattern struct {
+	Prefix netip.Prefix
+}
+
+// StringMatch implements StringMatcher
+func (c CIDRPattern) StringMatch(msg string) bool {
+	msg = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(msg), "["), "]")
+	addr, err := netip.ParseAddr(msg)
+	if err != nil {
+		return false
+	}
+	addr = addr.WithZone("")
+	if c.Prefix.Addr().Is4() {
+		addr = addr.Unmap()
+	}
+	return c.Prefix.Contains(addr)
 }
 
 // RegexPattern is for matching messages with regular expresions

@@ -34,7 +34,15 @@ func (s *SigmaConsumer) excludeReason(tree *sigma.Tree) string {
 	if service != "" && !s.services[service] {
 		return fmt.Sprintf("logsource service %q is not collected", ls.Service)
 	}
-	return ""
+	if s.fieldKnown == nil {
+		return ""
+	}
+	known := func(f string) bool { return s.fieldKnown(service, f) }
+	if tree.CanMatch(known) {
+		return ""
+	}
+	return fmt.Sprintf("requires field(s) never emitted by the enabled event sources: %s",
+		strings.Join(tree.MissingFields(known), ", "))
 }
 
 // Excluded returns the rules removed because they can never match.
@@ -45,6 +53,20 @@ func (s *SigmaConsumer) Excluded() []ExcludedRule {
 }
 
 func (s *SigmaConsumer) reportCoverage(rs *sigma.Ruleset, excluded []ExcludedRule) {
+	for _, sk := range rs.Skipped {
+		fields := log.Fields{"rule_path": sk.Path, "reason": sk.Reason}
+		if sk.ID != "" {
+			fields["sigma_rule"] = sk.ID
+		}
+		if sk.Title != "" {
+			fields["sigma_title"] = sk.Title
+		}
+		if sk.Unsupported {
+			log.WithFields(fields).Warn("Sigma rule skipped: it uses an unsupported construct")
+		} else {
+			log.WithFields(fields).Warn("Sigma rule skipped: it could not be loaded")
+		}
+	}
 	for _, ex := range excluded {
 		log.WithFields(log.Fields{
 			"rule_path": ex.Path, "sigma_rule": ex.ID, "sigma_title": ex.Title, "reason": ex.Reason,

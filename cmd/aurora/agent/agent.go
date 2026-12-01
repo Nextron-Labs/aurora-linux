@@ -139,6 +139,7 @@ func (a *Agent) Run() error {
 		NoCollapseWS:      a.params.SigmaNoCollapseWS,
 		StrictRules:       a.params.StrictRules,
 		LogsourceServices: logsourceServices(auditMode, a.syslogEnabled()),
+		FieldKnown:        fieldCatalog(auditMode, a.syslogEnabled()),
 	})
 
 	if err := a.consumer.Initialize(); err != nil {
@@ -749,6 +750,35 @@ func (a *Agent) isCanaryEvent(e provider.Event) bool {
 // syslogEnabled reports whether the optional syslog input is configured.
 func (a *Agent) syslogEnabled() bool {
 	return len(a.params.SyslogFiles) > 0 || a.params.SyslogJournal
+}
+
+// fieldCatalog returns the predicate that tells the Sigma consumer which
+// fields the enabled event sources can emit for a logsource service.
+func fieldCatalog(auditMode string, syslog bool) func(service, field string) bool {
+	return func(service, field string) bool {
+		if isSyslogService(service) {
+			return syslog && syslogprovider.KnownFields[field]
+		}
+		if service != "auditd" {
+			return ebpfprovider.IsSysmonStyleField(field)
+		}
+		switch auditMode {
+		case AuditModeAuditd, AuditModeBoth:
+			return true // a raw audit log can carry any field
+		case AuditModeEBPF:
+			return ebpfprovider.IsAuditStyleField(field)
+		}
+		return false
+	}
+}
+
+func isSyslogService(s string) bool {
+	for _, x := range syslogprovider.AllServices {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 // logsourceServices lists the Sigma logsource services the enabled inputs feed.
