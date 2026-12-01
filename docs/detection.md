@@ -96,6 +96,7 @@ Writes to exactly-named watched files (such as `ld.so.preload`) are also matched
 - No `TTY` / `USER_TTY` records (`pam_tty_audit` keylogging).
 - `SERVICE_STOP` and `ADD_USER` come from the command line, not from systemd or shadow-utils.
 - The `mount` record comes from the classic `mount(2)` path. Mounts made through the new mount API (`fsopen`, `fsconfig`, `fsmount`, `move_mount`) are not reported.
+- The privilege, `mount`, `listen` and `io_uring_setup` records have no tracepoint fallback. They need `fentry`: x86-64 kernels 5.5 and later, arm64 kernels 6.0 and later. On older kernels Aurora runs without them.
 - The `setuid` and `capset` records are filtered in the kernel and only report privilege gains, not every call.
 - Process exit is not reported: no rule uses it.
 - There is no `exit` value. `success=yes` means the kernel's permission checks passed.

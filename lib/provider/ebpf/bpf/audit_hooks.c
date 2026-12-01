@@ -454,21 +454,30 @@ int BPF_PROG(hook_fix_setuid, struct cred *new, const struct cred *old, int flag
 	return submit(e);
 }
 
-// kernel_cap_t is {u32 cap[2]} before 6.3 and {u64 val} after.
+// kernel_cap_t is {u32 cap[2]} before 6.3 and {u64 val} from 6.3 on. vmlinux.h
+// comes from the build host and has only one of the two, so both layouts are
+// declared as CO-RE flavors and never named through kernel_cap_t itself; the
+// right one is picked from the running kernel's BTF at load time.
 struct kernel_cap_struct___val {
 	__u64 val;
 } __attribute__((preserve_access_index));
 
-static __always_inline __u64 cap_bits(const kernel_cap_t *c)
+struct kernel_cap_struct___cap {
+	__u32 cap[2];
+} __attribute__((preserve_access_index));
+
+static __always_inline __u64 cap_bits(const void *c)
 {
-	if (bpf_core_field_exists(((struct kernel_cap_struct___val *)0)->val)) {
-		__u64 v = 0;
-		BPF_CORE_READ_INTO(&v, (const struct kernel_cap_struct___val *)c, val);
-		return v;
+	const struct kernel_cap_struct___val *v = c;
+	if (bpf_core_field_exists(v->val)) {
+		__u64 val = 0;
+		BPF_CORE_READ_INTO(&val, v, val);
+		return val;
 	}
+	const struct kernel_cap_struct___cap *o = c;
 	__u32 lo = 0, hi = 0;
-	BPF_CORE_READ_INTO(&lo, c, cap[0]);
-	BPF_CORE_READ_INTO(&hi, c, cap[1]);
+	BPF_CORE_READ_INTO(&lo, o, cap[0]);
+	BPF_CORE_READ_INTO(&hi, o, cap[1]);
 	return ((__u64)hi << 32) | lo;
 }
 
