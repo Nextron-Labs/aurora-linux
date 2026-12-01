@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	log "github.com/sirupsen/logrus"
 )
@@ -83,8 +84,8 @@ func TestFilenameIOCFalsePositiveExclusionAndMatch(t *testing.T) {
 	if got, _ := lines[0]["ioc_level"].(string); got != "high" {
 		t.Fatalf("ioc_level = %q, want high", got)
 	}
-	if got, _ := lines[0]["level"].(string); got != "error" {
-		t.Fatalf("level = %q, want error", got)
+	if got, _ := lines[0]["level"].(string); got != "high" {
+		t.Fatalf("level = %q, want high", got)
 	}
 }
 
@@ -205,15 +206,14 @@ func TestC2IOCWithScoreParsing(t *testing.T) {
 		value     string
 		wantScore int
 		wantLevel string
-		wantLog   string
 	}{
-		{"critical_domain", "DestinationHostname", "high-severity.evil.com", 95, "critical", "error"},
-		{"medium_domain", "DestinationHostname", "medium-severity.evil.com", 65, "medium", "warning"},
-		{"low_domain", "DestinationHostname", "low-severity.evil.com", 40, "low", "info"},
-		{"default_domain", "DestinationHostname", "no-score.evil.com", defaultC2Score, "high", "error"},
-		{"critical_ip", "DestinationIp", "10.0.0.1", 90, "critical", "error"},
-		{"low_ip", "DestinationIp", "10.0.0.2", 50, "low", "info"},
-		{"default_ip", "DestinationIp", "10.0.0.3", defaultC2Score, "high", "error"},
+		{"critical_domain", "DestinationHostname", "high-severity.evil.com", 95, "critical"},
+		{"medium_domain", "DestinationHostname", "medium-severity.evil.com", 65, "medium"},
+		{"low_domain", "DestinationHostname", "low-severity.evil.com", 40, "low"},
+		{"default_domain", "DestinationHostname", "no-score.evil.com", defaultC2Score, "high"},
+		{"critical_ip", "DestinationIp", "10.0.0.1", 90, "critical"},
+		{"low_ip", "DestinationIp", "10.0.0.2", 50, "low"},
+		{"default_ip", "DestinationIp", "10.0.0.3", defaultC2Score, "high"},
 	}
 
 	for _, tc := range tests {
@@ -248,8 +248,12 @@ func TestC2IOCWithScoreParsing(t *testing.T) {
 			if got, _ := line["ioc_level"].(string); got != tc.wantLevel {
 				t.Fatalf("ioc_level = %q, want %q", got, tc.wantLevel)
 			}
-			if got, _ := line["level"].(string); got != tc.wantLog {
-				t.Fatalf("level = %q, want %q", got, tc.wantLog)
+			if got, _ := line["level"].(string); got != tc.wantLevel {
+				t.Fatalf("level = %q, want %q", got, tc.wantLevel)
+			}
+			// The alert's timestamp is the event's time.
+			if got, want := line["timestamp"], time.Unix(1700000200, 0).UTC().Format(time.RFC3339Nano); got != want {
+				t.Fatalf("timestamp = %v, want %s", got, want)
 			}
 		})
 	}
@@ -389,32 +393,19 @@ func TestScoreToLevel(t *testing.T) {
 		{59, log.InfoLevel, "low"},
 		{50, log.InfoLevel, "low"},
 		{40, log.InfoLevel, "low"},
-		{39, log.InfoLevel, "info"},
-		{20, log.InfoLevel, "info"},
-		{0, log.InfoLevel, "info"},
-		{-1, log.InfoLevel, "info"},
+		{39, log.InfoLevel, "informational"},
+		{20, log.InfoLevel, "informational"},
+		{0, log.InfoLevel, "informational"},
+		{-1, log.InfoLevel, "informational"},
 	}
 
 	for _, tc := range tests {
-		gotLevel, gotName := scoreToLevel(tc.score)
-		if gotLevel != tc.wantLevel {
-			t.Fatalf("scoreToLevel(%d) level = %v, want %v", tc.score, gotLevel, tc.wantLevel)
+		got := scoreToLevel(tc.score)
+		if string(got) != tc.wantName {
+			t.Fatalf("scoreToLevel(%d) = %q, want %q", tc.score, got, tc.wantName)
 		}
-		if gotName != tc.wantName {
-			t.Fatalf("scoreToLevel(%d) name = %q, want %q", tc.score, gotName, tc.wantName)
-		}
-	}
-}
-
-func TestLogLevelForFilenameScoreBackwardsCompat(t *testing.T) {
-	// logLevelForFilenameScore wraps scoreToLevel for backwards compatibility.
-	// Verify it returns the same log.Level as scoreToLevel.
-	scores := []int{100, 90, 80, 75, 74, 60, 50, 40, 39, 0, -1}
-	for _, score := range scores {
-		got := logLevelForFilenameScore(score)
-		want, _ := scoreToLevel(score)
-		if got != want {
-			t.Fatalf("logLevelForFilenameScore(%d) = %v, want %v", score, got, want)
+		if got.LogLevel() != tc.wantLevel {
+			t.Fatalf("scoreToLevel(%d).LogLevel() = %v, want %v", tc.score, got.LogLevel(), tc.wantLevel)
 		}
 	}
 }
@@ -749,13 +740,12 @@ func TestFilenameIOCLevelField(t *testing.T) {
 	tests := []struct {
 		filename  string
 		wantLevel string
-		wantLog   string
 	}{
-		{"/tmp/critical-tool.exe", "critical", "error"},
-		{"/tmp/high-risk.exe", "high", "error"},
-		{"/tmp/medium-risk.exe", "medium", "warning"},
-		{"/tmp/low-risk.exe", "low", "info"},
-		{"/tmp/info-only.exe", "info", "info"},
+		{"/tmp/critical-tool.exe", "critical"},
+		{"/tmp/high-risk.exe", "high"},
+		{"/tmp/medium-risk.exe", "medium"},
+		{"/tmp/low-risk.exe", "low"},
+		{"/tmp/info-only.exe", "informational"},
 	}
 
 	for _, tc := range tests {
@@ -782,8 +772,8 @@ func TestFilenameIOCLevelField(t *testing.T) {
 			if got, _ := lines[i]["ioc_level"].(string); got != tc.wantLevel {
 				t.Fatalf("ioc_level = %q, want %q", got, tc.wantLevel)
 			}
-			if got, _ := lines[i]["level"].(string); got != tc.wantLog {
-				t.Fatalf("level = %q, want %q", got, tc.wantLog)
+			if got, _ := lines[i]["level"].(string); got != tc.wantLevel {
+				t.Fatalf("level = %q, want %q", got, tc.wantLevel)
 			}
 		})
 	}
@@ -957,7 +947,7 @@ func testLogger() (*log.Logger, *bytes.Buffer) {
 	var out bytes.Buffer
 	logger := log.New()
 	logger.SetOutput(&out)
-	logger.SetFormatter(&log.JSONFormatter{DisableTimestamp: true})
+	logger.SetFormatter(&logging.JSONFormatter{}) // Aurora's: writes the alert level
 	return logger, &out
 }
 

@@ -93,7 +93,7 @@ A complete Sigma alert in JSON (`--json`):
 
 ```json
 {
-  "level": "info",
+  "level": "low",
   "message": "Sigma match",
   "sigma_rule": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "sigma_title": "Decode Base64 Encoded Text",
@@ -129,11 +129,22 @@ A complete Sigma alert in JSON (`--json`):
 }
 ```
 
+- **`level`** is the rule's level: `informational`, `low`, `medium`, `high` or `critical`. IOC and tamper alerts use the same scale. Aurora's own status lines keep `info`, `warning` and `error`.
+- **`timestamp`** is when the event happened.
 - **`sigma_*`** fields say which rule matched and why.
 - **`rule_*`** fields carry the rule's metadata.
-- **All other fields** come from the event. An event field whose name collides with an alert field gets an `event_` prefix.
+- **All other fields** come from the event. An event field whose name collides with an alert field, or is `timestamp`, `level` or `message`, gets an `event_` prefix. A syslog line's text, for example, is in `event_message`.
 - **Secrets** in command lines (passwords, tokens) are redacted.
-- **The alert level** follows the rule level.
+
+In text output the level is the word after the timestamp (`LOW Sigma match ...`). In syslog output it sets the severity:
+
+| Level | Syslog severity |
+|---|---|
+| critical | 2 (crit) |
+| high | 3 (err) |
+| medium | 4 (warning) |
+| low | 5 (notice) |
+| informational | 6 (info) |
 
 Other alert types:
 

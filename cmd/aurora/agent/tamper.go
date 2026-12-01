@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	ebpfprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/ebpf"
 	log "github.com/sirupsen/logrus"
 )
@@ -62,27 +63,25 @@ type tamperGuard struct {
 
 // alert writes a tamper alert to the same sinks as Sigma matches.
 func (g *tamperGuard) alert(a ebpfprovider.TamperAlert) {
+	// Unknown severities alert as high, as before.
+	level, ok := logging.ParseAlertLevel(a.Severity)
+	if !ok {
+		level = logging.LevelHigh
+	}
 	fields := log.Fields{
 		"alert_type":      "tamper",
 		"tamper_kind":     a.Kind,
 		"tamper_severity": a.Severity,
-		"timestamp":       a.Time.Format(time.RFC3339Nano),
+		logging.LevelKey:  level,
 	}
 	for k, v := range a.Fields {
 		if k == "actor_cmdline" {
 			v = sigma.SanitizeCmdline(v) // never log secrets passed on a command line
 		}
-		fields[k] = v
+		logging.AddEventField(fields, k, v)
 	}
-	level := log.ErrorLevel
-	switch a.Severity {
-	case ebpfprovider.SeverityInfo:
-		level = log.InfoLevel
-	case ebpfprovider.SeverityMedium:
-		level = log.WarnLevel
-	}
-	entry := log.Entry{Logger: g.logger, Data: fields}
-	entry.Log(level, "Aurora tamper alert: "+a.Message)
+	entry := log.Entry{Logger: g.logger, Data: fields, Time: a.Time}
+	entry.Log(level.LogLevel(), "Aurora tamper alert: "+a.Message)
 }
 
 // startTamperProtection hardens the process and starts the sensors. It never

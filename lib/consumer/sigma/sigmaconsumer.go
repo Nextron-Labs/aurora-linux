@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	sigma "github.com/Nextron-Labs/aurora-linux/third_party/go-sigma-rule-engine"
 	log "github.com/sirupsen/logrus"
@@ -320,12 +320,12 @@ func (s *SigmaConsumer) allowMatch(ruleID string) bool {
 // emitMatch logs a Sigma match.
 func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 	lookupKey := ruleLookupKey(result.ID, result.Title)
-	ruleLevel := s.lookupRuleLevel(lookupKey)
+	level := alertLevelForRule(s.lookupRuleLevel(lookupKey))
 
 	fields := log.Fields{
-		"sigma_rule":  result.ID,
-		"sigma_title": result.Title,
-		"timestamp":   event.Time().Format(time.RFC3339Nano),
+		"sigma_rule":     result.ID,
+		"sigma_title":    result.Title,
+		logging.LevelKey: level,
 	}
 
 	if len(result.Tags) > 0 {
@@ -339,25 +339,16 @@ func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 	event.ForEach(func(key, value string) { raw[key] = value })
 	redactArgv(raw)
 	for key, value := range raw {
-		value = sanitizeFieldForLogging(key, value)
-
-		if _, exists := fields[key]; exists {
-			key = "event_" + key
-			if _, exists := fields[key]; exists {
-				continue
-			}
-		}
-		fields[key] = value
+		logging.AddEventField(fields, key, sanitizeFieldForLogging(key, value))
 	}
 
-	logLevel := sigmaRuleLevelToLogLevel(ruleLevel)
-	if s.logger != nil {
-		entry := log.Entry{Logger: s.logger, Data: fields}
-		entry.Log(logLevel, "Sigma match")
-	} else {
-		entry := log.Entry{Logger: log.StandardLogger(), Data: fields}
-		entry.Log(logLevel, "Sigma match")
+	logger := s.logger
+	if logger == nil {
+		logger = log.StandardLogger()
 	}
+	// The alert's timestamp is the time of the event, not of the log write.
+	entry := log.Entry{Logger: logger, Data: fields, Time: event.Time()}
+	entry.Log(level.LogLevel(), "Sigma match")
 }
 
 func sanitizeFieldForLogging(key, value string) string {
@@ -496,22 +487,13 @@ func (s *SigmaConsumer) lookupRuleLevel(ruleID string) string {
 	return s.ruleLevels[ruleID]
 }
 
-func sigmaRuleLevelToLogLevel(ruleLevel string) log.Level {
-	normalizedLevel, _, ok := normalizeSigmaLevel(ruleLevel)
-	if !ok {
-		return log.WarnLevel
+// alertLevelForRule is the alert level for a rule's level. A rule without a
+// valid level (only loaded at --min-level info) alerts as medium.
+func alertLevelForRule(ruleLevel string) logging.AlertLevel {
+	if l, ok := logging.ParseAlertLevel(ruleLevel); ok {
+		return l
 	}
-
-	switch normalizedLevel {
-	case normalizedLevelInfo, normalizedLevelLow:
-		return log.InfoLevel
-	case normalizedLevelMedium:
-		return log.WarnLevel
-	case normalizedLevelHigh, normalizedLevelCritical:
-		return log.ErrorLevel
-	default:
-		return log.WarnLevel
-	}
+	return logging.LevelMedium
 }
 
 // Matches returns the number of Sigma matches detected.
