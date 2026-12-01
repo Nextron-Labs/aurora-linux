@@ -1,3 +1,5 @@
+// Modified by Nextron Systems (Aurora patch: multi-document detection counts real YAML documents).
+
 package sigma
 
 import (
@@ -70,9 +72,9 @@ loop:
 			Path:         path,
 			Rule:         r,
 			NoCollapseWS: noCollapseWS,
-			Multipart: func() bool {
-				return !bytes.HasPrefix(data, []byte("---")) && bytes.Contains(data, []byte("---"))
-			}(),
+			// Aurora patch: count real YAML documents instead of searching
+			// for "---" (URLs and block scalars may contain it).
+			Multipart: yamlDocumentCount(data) > 1,
 		})
 	}
 	return rules, func() error {
@@ -143,4 +145,19 @@ func NewRuleFileList(dirs []string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// yamlDocumentCount returns the number of non-empty YAML documents in data.
+func yamlDocumentCount(data []byte) int {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	n := 0
+	for {
+		var v interface{}
+		if err := dec.Decode(&v); err != nil {
+			return n
+		}
+		if v != nil {
+			n++
+		}
+	}
 }

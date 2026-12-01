@@ -4,6 +4,7 @@ package sigma
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 
@@ -20,6 +21,7 @@ const (
 	TextPatternAll
 	TextPatternRegex
 	TextPatternKeyword
+	TextPatternCIDR
 )
 
 // func isValidSpecifier(in string) bool {
@@ -179,6 +181,12 @@ func NewStringMatcher(
 	for _, p := range patterns {
 		//process modifiers first
 		switch mod {
+		case TextPatternCIDR: // IP address in network (Sigma |cidr)
+			prefix, err := netip.ParsePrefix(strings.TrimSpace(p))
+			if err != nil {
+				return nil, fmt.Errorf("invalid cidr %q: %w", p, err)
+			}
+			matcher = append(matcher, CIDRPattern{Prefix: prefix.Masked()})
 		case TextPatternRegex: //regex per spec
 			re, err := regexp.Compile(p)
 			if err != nil {
@@ -313,7 +321,7 @@ func optimizeStringMatchers(s []StringMatcher) []StringMatcher {
 			literals = append(literals, pat)
 		case GlobPattern:
 			globs = append(globs, pat)
-		case RegexPattern:
+		case RegexPattern, CIDRPattern:
 			re = append(re, pat)
 		}
 	}
@@ -403,6 +411,26 @@ func asciiLower(s string) string {
 		}
 	}
 	return s
+}
+
+// CIDRPattern matches an IP address (IPv4, IPv6, IPv4-mapped IPv6, with
+// an optional zone or brackets) inside a network.
+type CIDRPattern struct {
+	Prefix netip.Prefix
+}
+
+// StringMatch implements StringMatcher
+func (c CIDRPattern) StringMatch(msg string) bool {
+	msg = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(msg), "["), "]")
+	addr, err := netip.ParseAddr(msg)
+	if err != nil {
+		return false
+	}
+	addr = addr.WithZone("")
+	if c.Prefix.Addr().Is4() {
+		addr = addr.Unmap()
+	}
+	return c.Prefix.Contains(addr)
 }
 
 // RegexPattern is for matching messages with regular expresions

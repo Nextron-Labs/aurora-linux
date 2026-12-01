@@ -36,19 +36,19 @@ Aurora captures the command line in the kernel when a process starts, so short-l
 
 ## Sigma rule support
 
-Aurora's Sigma engine is a patched copy of [go-sigma-rule-engine](https://github.com/markuskont/go-sigma-rule-engine). It matches strings case-insensitively, as the Sigma specification requires, and supports `|cased` and `|re|i`, `|re|m`, `|re|s`.
+Aurora's Sigma engine is a patched copy of [go-sigma-rule-engine](https://github.com/markuskont/go-sigma-rule-engine). It matches strings case-insensitively, as the Sigma specification requires, and supports `|cased`, `|re|i`, `|re|m`, `|re|s` and `|cidr`. It also loads `|all` keyword maps, integer keywords, `selection_*` keyword lists and rules that contain `---` inside a value.
 
 How the SigmaHQ Linux rules fare (SigmaHQ, November 2026):
 
 | Folder | Rules that load | Notes |
 |---|---|---|
-| `process_creation` | 120 of 123 | |
+| `process_creation` | 123 of 123 | |
 | `file_event` | 8 of 8 | |
-| `network_connection` | 4 of 5 | 3 of them need DestinationHostname, so only 1 can match |
-| `auditd` | 47 of 53 | All 47 fire on Aurora's records in the test suite |
-| `builtin` | 19 of 22 | Need the syslog input |
+| `network_connection` | 5 of 5 | 3 of them need DestinationHostname, so only 2 can match |
+| `auditd` | 53 of 53 | All 53 fire on Aurora's records in the test suite |
+| `builtin` | 22 of 22 | Need the syslog input |
 
-About 6% of all rules fail to load. The unsupported constructs are `|all` keyword maps, integer keywords, `selection_*` keyword lists and `---` inside a reference URL.
+All 211 rules load.
 
 At startup Aurora logs how many rules loaded, failed or were excluded. A rule is excluded when it can never match on this host, for example a syslog rule without `--syslog-log`. With `--strict-rules`, any failed or excluded rule stops the startup.
 
