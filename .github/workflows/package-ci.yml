@@ -223,7 +223,20 @@ jobs:
           "${BPFTOOL_CMD:-bpftool}" btf dump file /sys/kernel/btf/vmlinux format c > lib/provider/ebpf/bpf/vmlinux.h
           go generate ./lib/provider/ebpf
 
+      - name: Fetch Sigma rules (latest SigmaHQ release)
+        # The end-to-end tests run the real SigmaHQ auditd and builtin rules
+        # against Aurora's events; without the rules they are skipped.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/SigmaHQ/sigma/releases/latest --jq .tag_name)"
+          [[ -n "${tag}" ]]
+          git -c advice.detachedHead=false clone --depth 1 --branch "${tag}" https://github.com/SigmaHQ/sigma.git /tmp/sigma
+
       - name: Run tests
+        env:
+          AURORA_SIGMA_AUDITD_RULES: /tmp/sigma/rules/linux/auditd
+          AURORA_SIGMA_BUILTIN_RULES: /tmp/sigma/rules/linux/builtin
         run: go test -race -count=1 ./...
 
   package:
