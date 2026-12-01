@@ -30,7 +30,7 @@ LimitCORE=0
 User=root
 # Alternative non-root setup:
 # User=aurora
-# AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_PTRACE
+# AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_SYS_PTRACE CAP_NET_RAW
 # NoNewPrivileges=false
 
 # BPF requires locked memory for maps and ring buffer

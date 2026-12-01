@@ -34,7 +34,7 @@ shares **zero code** with it. This is an entirely separate Go codebase.
 
 - Linux kernel 5.8+ with BTF (`/sys/kernel/btf/vmlinux`). See [Kernel support](detection.md#kernel-support)
   for what changes between 5.8 and 5.17+.
-- Runs as root (or with CAP_BPF + CAP_PERFMON + CAP_SYS_PTRACE).
+- Runs as root (or with CAP_BPF + CAP_PERFMON + CAP_SYS_PTRACE, plus CAP_NET_RAW for DNS correlation).
 - Deployed as a systemd service (`deploy/aurora.service`).
 
 ---
@@ -80,6 +80,7 @@ aurora-linux/
 │   │   ├── audit/               auditd log provider (--audit-mode auditd/both)
 │   │   ├── syslog/              syslog file + journald provider (--syslog-log/--syslog-journal)
 │   │   └── replay/              JSONL replay provider (tests without BPF)
+│   ├── dnscache/                DNS responses → IP→hostname cache for DestinationHostname
 │   ├── distributor/             Event routing + enrichment dispatch (+ replay pipeline tests)
 │   ├── enrichment/              DataFieldsMap, EventEnricher, LRU process correlator
 │   ├── consumer/
@@ -283,7 +284,7 @@ Internal: `User`, `ProcessId`, `FileFlags`.
 | `DestinationIp`      | BPF `daddr`, formatted IPv4/IPv6           | `"DestinationIp"`       |
 | `DestinationPort`    | BPF `dport`                                | `"DestinationPort"`     |
 | `Initiated`          | BPF state transition direction             | `"Initiated"`           |
-| `DestinationHostname`| always empty (no DNS correlation yet)      | `"DestinationHostname"` |
+| `DestinationHostname`| `lib/dnscache` (DNS responses seen)        | `"DestinationHostname"` |
 
 Internal: `SourceIp`, `SourcePort`, `User`, `ProcessId`, `Protocol`.
 
@@ -675,15 +676,6 @@ maintenance tooling. The open items below were checked against the code on
   records for `socket()` (AF_ALG). The audit provider does not build them, and
   the field check cannot tell, because `SYSCALL` and `a0` are known fields. A
   `socket` syscall-entry program in the audit provider would make it work.
-
-### DestinationHostname via DNS correlation
-
-`DestinationHostname` is always empty. Three of the five SigmaHQ
-`network_connection` rules (crypto mining pools, ngrok, localtonet tunnels)
-and the domain entries of the C2 IOC file need it. A possible approach: trace
-DNS responses (e.g. `udp_recvmsg` with source port 53), parse them in
-userland, keep an IP→hostname LRU cache with a TTL, and look up `daddr` in the
-network event enricher.
 
 ### Ring buffer size configurability
 

@@ -212,6 +212,7 @@ func TestBuildNetFieldsMap(t *testing.T) {
 		"/bin/bash", "www-data",
 		"192.168.1.100", 45678,
 		"10.0.0.1", 4242,
+		"c2.example.com",
 		true, // initiated
 	)
 
@@ -225,6 +226,8 @@ func TestBuildNetFieldsMap(t *testing.T) {
 		"User":            "www-data",
 		"ProcessId":       "7500",
 		"Protocol":        "tcp",
+
+		"DestinationHostname": "c2.example.com",
 	}
 
 	for key, expected := range checks {
@@ -245,6 +248,7 @@ func TestBuildNetFieldsMapInbound(t *testing.T) {
 		"/usr/sbin/sshd", "root",
 		"192.168.1.1", 22,
 		"10.0.0.5", 54321,
+		"",
 		false, // not initiated (inbound)
 	)
 

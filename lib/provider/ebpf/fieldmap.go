@@ -87,6 +87,7 @@ func buildNetFieldsMap(
 	srcPort uint16,
 	dstIP string,
 	dstPort uint16,
+	dstHostname string,
 	initiated bool,
 ) enrichment.DataFieldsMap {
 	fields := make(enrichment.DataFieldsMap, 10)
@@ -99,7 +100,9 @@ func buildNetFieldsMap(
 	fields.AddField("User", username)
 	fields.AddField("ProcessId", strconv.FormatUint(uint64(pid), 10))
 	fields.AddField("Protocol", "tcp")
-	fields.AddField("DestinationHostname", "") // Phase 2: DNS correlation
+	// The name that last resolved to dstIP in a DNS response Aurora saw
+	// (lib/dnscache), or "" if none did.
+	fields.AddField("DestinationHostname", dstHostname)
 
 	if initiated {
 		fields.AddField("Initiated", "true")

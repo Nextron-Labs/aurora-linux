@@ -27,7 +27,7 @@ Aurora produces Sysmon-style events, so the SigmaHQ Linux rules match without ch
 |---|---|
 | `process_creation` | Image, CommandLine, ParentImage, ParentCommandLine, User, LogonId, CurrentDirectory |
 | `file_event` | TargetFilename, Image |
-| `network_connection` | Image, DestinationIp, DestinationPort, Initiated (DestinationHostname is always empty) |
+| `network_connection` | Image, DestinationIp, DestinationPort, DestinationHostname, Initiated |
 | BPF event | Image, User, BpfCommand, BpfProgramType, BpfProgramId, BpfProgramName |
 
 All of them also carry `ProcessId`. Every rule can select `EventID`.
@@ -44,7 +44,7 @@ How the rules Aurora ships fare. The packages and `aurora-util update-signatures
 |---|---|---|
 | `process_creation` | 122 of 122 | |
 | `file_event` | 8 of 8 | |
-| `network_connection` | 5 of 5 | 3 of them need DestinationHostname, so only 2 can match |
+| `network_connection` | 5 of 5 | 3 of them need DestinationHostname (see [DNS correlation](#dns-correlation)) |
 | `auditd` | 53 of 53 | All 53 fire on Aurora's records in the test suite |
 | `builtin` | 22 of 22 | 7 are for one log service (`sshd`, `cron`, `vsftpd`, ...) and need the syslog input. The other 15 are keyword rules, which also search the field values of the eBPF events |
 | `emerging-threats` | 34 of 34 | 20 process, 8 file, 1 auditd, 1 keyword and 4 log-service rules (`sshd`, `auth`, `sudo`) |
@@ -111,7 +111,7 @@ Writes to exactly-named watched files (such as `ld.so.preload`) are also matched
 | Filename IOCs | `REGEX;SCORE[;FALSE_POSITIVE_REGEX]` | Image, ParentImage, TargetFilename, CommandLine, ParentCommandLine |
 | C2 IOCs | One IP or domain per line | DestinationIp, DestinationHostname |
 
-DestinationHostname is not populated yet, so only IP entries in the C2 file can match.
+Domain entries match through DestinationHostname, which needs [DNS correlation](#dns-correlation).
 
 IOCs are checked against the Sysmon-style events only, not against auditd-style records or syslog lines.
 
@@ -124,6 +124,18 @@ IOC alerts carry `ioc_type`, `ioc_field`, `ioc_value`, `ioc_score` and `ioc_leve
 | 60+ | medium |
 | 40+ | low |
 | below 40 | info |
+
+
+## DNS correlation
+
+Network events get a DestinationHostname from the DNS responses Aurora sees. It reads UDP packets from port 53 on every interface of the host's network namespace, loopback included, so it also sees the answers a local stub resolver such as `systemd-resolved` gives to applications. A kernel socket filter passes only those packets. Aurora keeps the name each address last resolved to, the name the client asked for, also when the answer went through a CNAME, for at least 10 minutes and at most 24 hours. DestinationHostname of a connection to that address is that name. This is what lets the domain entries of the C2 IOC file, and Sigma rules on host names, match.
+
+Limits:
+
+- It needs `CAP_NET_RAW` (root has it). Without it Aurora logs a warning at startup and DestinationHostname stays empty.
+- DNS over TCP, DNS over TLS and DNS over HTTPS are not seen, nor DNS in containers with their own network namespace.
+- An address shared by many names, such as a CDN's, carries the name that resolved to it last.
+- The statistics line counts the DNS responses read (`dns_responses`) and the addresses learned (`dns_addresses`).
 
 ## Syslog and journald
 

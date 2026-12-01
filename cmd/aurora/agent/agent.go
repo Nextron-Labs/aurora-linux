@@ -20,6 +20,7 @@ import (
 	"github.com/Nextron-Labs/aurora-linux/lib/consumer/ioc"
 	"github.com/Nextron-Labs/aurora-linux/lib/consumer/sigma"
 	"github.com/Nextron-Labs/aurora-linux/lib/distributor"
+	"github.com/Nextron-Labs/aurora-linux/lib/dnscache"
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
@@ -35,6 +36,7 @@ type Agent struct {
 	listener       *ebpfprovider.Listener
 	auditProvider  *auditprovider.AuditProvider
 	syslogProvider *syslogprovider.Provider
+	dnsSniffer     *dnscache.Sniffer
 	dist           *distributor.Distributor
 	consumer       *sigma.SigmaConsumer
 	ioc            *ioc.Consumer
@@ -183,6 +185,18 @@ func (a *Agent) Run() error {
 	// Create and initialize eBPF listener
 	a.listener = ebpfprovider.NewListener(a.correlator)
 	a.listener.SetHostPID(hostPID)
+
+	// DNS correlation: network events get DestinationHostname from the DNS
+	// responses seen on this host, so C2 domain IOCs and Sigma rules on
+	// host names can match.
+	dnsCache := dnscache.New(0)
+	if sn, err := dnscache.Start(dnsCache); err != nil {
+		log.WithError(err).Warn("DNS correlation unavailable (needs CAP_NET_RAW): network events have no DestinationHostname, so C2 domain IOCs cannot match")
+	} else {
+		a.dnsSniffer = sn
+		a.listener.SetHostnameLookup(dnsCache.Lookup)
+		log.Info("DNS correlation active: network events get DestinationHostname from the DNS responses seen on this host")
+	}
 
 	// Enable all sources (errors are checked during Initialize)
 	_ = a.listener.AddSource(ebpfprovider.SourceProcessExec)
@@ -342,6 +356,9 @@ func (a *Agent) shutdown() {
 			log.WithError(err).Warn("Failed to close eBPF listener cleanly")
 		}
 	}
+	if a.dnsSniffer != nil {
+		a.dnsSniffer.Close()
+	}
 	if a.syslogProvider != nil {
 		_ = a.syslogProvider.Close()
 	}
@@ -487,6 +504,9 @@ func (a *Agent) reportStats(stop <-chan struct{}, done chan<- struct{}) {
 			"correlator_size":  correlatorLen,
 		}
 		a.addAuditStats(fields)
+		if a.dnsSniffer != nil {
+			fields["dns_responses"], fields["dns_addresses"] = a.dnsSniffer.Stats()
+		}
 
 		if processed > 0 && lost > 0 {
 			lostPct := float64(lost) / float64(processed+lost) * 100
