@@ -536,8 +536,12 @@ enabled source emits. When a provider starts emitting a new field, add it to
 the catalog, or rules that use it are excluded. `TestAuditRecordsTriggerSigmaAuditdRules`
 runs with the check on, so a catalog gap for an auditd rule fails it.
 
-Rules excluded by logsource (product/service) or by field are reported at
-startup; `--strict-rules` fails startup on any excluded or unloadable rule.
+Rules excluded by field, and rules that could not be loaded, get one warning
+each at startup. Rules excluded by logsource (product/service) are expected on
+most hosts: they get one summary notice naming the services and the flags that
+collect them, and a debug line each. `--strict-rules` fails startup on rules
+that could not be loaded or are excluded by field, not on those excluded by
+logsource (`ExcludedRule.NotApplicable`).
 
 ### Security-hook file/network monitor (`bpf/audit_hooks.c`, `audit_hooks.go`, `watch_registry.go`)
 

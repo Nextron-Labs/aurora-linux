@@ -38,6 +38,7 @@ type SigmaConsumer struct {
 	// ruleset.Rules[i] ("" = no category).
 	ruleCategories []string
 	strictRules    bool
+	serviceHint    func([]string) string
 	excluded       []ExcludedRule
 
 	// Throttling: per-rule rate limiter to prevent duplicate spam
@@ -103,8 +104,14 @@ type Config struct {
 	// emits can never match, so it is excluded and reported. Nil disables the
 	// field check.
 	FieldKnown func(service, field string) bool
-	// StrictRules makes initialization fail if any rule is excluded or skipped.
+	// StrictRules makes initialization fail if any rule could not be loaded,
+	// or if a rule's logsource is collected but it can never match. Rules for
+	// a logsource this host does not collect do not count.
 	StrictRules bool
+	// ServiceHint, if set, returns advice for activating rules whose logsource
+	// services (sorted, deduplicated) are not collected, e.g. which flag
+	// enables a source for them. It may return "".
+	ServiceHint func(services []string) string
 }
 
 // New creates a new SigmaConsumer.
@@ -141,6 +148,7 @@ func New(cfg Config) *SigmaConsumer {
 		minPrio:       minPrio,
 		noCollapse:    cfg.NoCollapseWS,
 		strictRules:   cfg.StrictRules,
+		serviceHint:   cfg.ServiceHint,
 		throttleOn:    throttleOn,
 		throttleRate:  throttleRate,
 		throttleBurst: burst,
@@ -184,10 +192,8 @@ func (s *SigmaConsumer) InitializeWithRules(ruleDirs []string) error {
 		if !passesMinLevel(tree.Rule.Level, s.minPrio) {
 			continue
 		}
-		if reason := s.excludeReason(tree); reason != "" {
-			excluded = append(excluded, ExcludedRule{
-				Path: tree.Rule.Path, ID: tree.Rule.ID, Title: tree.Rule.Title, Reason: reason,
-			})
+		if ex := s.excludeRule(tree); ex != nil {
+			excluded = append(excluded, *ex)
 			continue
 		}
 
@@ -206,9 +212,9 @@ func (s *SigmaConsumer) InitializeWithRules(ruleDirs []string) error {
 	s.excluded = excluded
 	s.reportCoverage(ruleset, excluded)
 
-	if s.strictRules && len(excluded)+ruleset.Failed+ruleset.Unsupported > 0 {
-		return fmt.Errorf("--strict-rules: %d rule(s) can never match and %d could not be loaded (see warnings above)",
-			len(excluded), ruleset.Failed+ruleset.Unsupported)
+	if neverMatch, notLoaded := strictViolations(ruleset, excluded); s.strictRules && neverMatch+notLoaded > 0 {
+		return fmt.Errorf("--strict-rules: %d rule(s) can never match and %d could not be loaded (each is named in a warning above)",
+			neverMatch, notLoaded)
 	}
 
 	if len(ruleDirs) > 0 && len(ruleset.Rules) == 0 {

@@ -140,6 +140,7 @@ func (a *Agent) Run() error {
 		StrictRules:       a.params.StrictRules,
 		LogsourceServices: logsourceServices(auditMode, a.syslogEnabled()),
 		FieldKnown:        fieldCatalog(auditMode, a.syslogEnabled()),
+		ServiceHint:       serviceHint,
 	})
 
 	if err := a.consumer.Initialize(); err != nil {
@@ -782,6 +783,29 @@ func isSyslogService(s string) bool {
 }
 
 // logsourceServices lists the Sigma logsource services the enabled inputs feed.
+// serviceHint names the flags that collect the given Sigma logsource
+// services, for the startup notice about rules that are not active.
+func serviceHint(services []string) string {
+	var hints []string
+	syslogSvc := map[string]bool{}
+	for _, s := range syslogprovider.AllServices {
+		syslogSvc[s] = true
+	}
+	for _, s := range services {
+		if syslogSvc[s] {
+			hints = append(hints, "--syslog-journal or --syslog-log collects the syslog services")
+			break
+		}
+	}
+	for _, s := range services {
+		if s == "auditd" {
+			hints = append(hints, "--audit-mode ebpf collects auditd")
+			break
+		}
+	}
+	return strings.Join(hints, "; ")
+}
+
 func logsourceServices(auditMode string, syslog bool) []string {
 	s := []string{} // non-nil: an empty list must not fall back to the default
 	if auditMode != AuditModeOff {

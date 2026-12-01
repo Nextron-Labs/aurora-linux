@@ -99,8 +99,9 @@ type Parameters struct {
 	// BPF-LSM deny hooks; blocks other tracing eBPF tools) or "off".
 	TamperProtection string
 
-	// StrictRules makes startup fail if any Sigma rule cannot be loaded or can
-	// never match on this host (its logsource is not collected).
+	// StrictRules makes startup fail if a Sigma rule cannot be loaded, or if
+	// its logsource is collected but it can never match. Rules for a logsource
+	// this host does not collect do not count.
 	StrictRules bool
 
 	// AuditMode selects where auditd-compatible records (the input of the

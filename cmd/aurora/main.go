@@ -90,7 +90,7 @@ func main() {
 	flags.StringSliceVar(&params.SyslogFiles, "syslog-log", nil, "Optional: syslog-style log file to tail for the Sigma syslog/auth/sshd/cron rules (repeatable, e.g. /var/log/syslog, /var/log/auth.log, /var/log/messages)")
 	flags.BoolVar(&params.SyslogJournal, "syslog-journal", false, "Optional: also follow the systemd journal as syslog input (needs journalctl)")
 	flags.StringVar(&params.TamperProtection, "tamper-protection", "", "Anti-tamper mode: detect (default: alert on kill/ptrace/eBPF interference, canary self-test), enforce (also deny via BPF-LSM; blocks other tracing eBPF tools) or off")
-	flags.BoolVar(&params.StrictRules, "strict-rules", false, "Fail at startup if any Sigma rule cannot be loaded or can never match on this host (its logsource is not collected)")
+	flags.BoolVar(&params.StrictRules, "strict-rules", false, "Fail at startup if a Sigma rule cannot be loaded, or if its logsource is collected but it can never match (rules for a logsource this host does not collect do not count)")
 	flags.StringVar(&params.AuditMode, "audit-mode", "", "Source of auditd-compatible records for the Sigma linux/auditd rules: ebpf (default, no auditd needed), auditd (tail audit log instead), both, or off")
 	flags.StringSliceVar(&params.AuditLogFiles, "audit-log", nil, "Paths to auditd log files to process (repeatable; default /var/log/audit/audit.log in --audit-mode auditd or both; without --audit-mode, implies --audit-mode auditd)")
 

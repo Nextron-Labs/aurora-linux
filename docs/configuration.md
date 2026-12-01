@@ -14,7 +14,7 @@ Aurora checks its flags at startup and exits with a clear error if one is invali
 |---|---|---|
 | `--rules <dir>` | required | Sigma rule folder, searched recursively. Repeatable. |
 | `--min-level <level>` | `medium` | Load only rules at or above `info`, `low`, `medium`, `high` or `critical`. Informational and low rules describe common activity and produce most of the matches on a busy host. |
-| `--strict-rules` | off | Fail at startup if a rule can't be loaded or can never match on this host. |
+| `--strict-rules` | off | Fail at startup if a rule can't be loaded, or if its log source is collected but it can never match. Rules for a log source this host doesn't collect don't count. |
 | `--filename-iocs <file>` | `resources/iocs/filename-iocs.txt` next to the binary | Filename IOCs, one `REGEX;SCORE[;FALSE_POSITIVE_REGEX]` per line. |
 | `--c2-iocs <file>` | `resources/iocs/c2-iocs.txt` next to the binary | C2 IOCs, one IP or domain per line. Only IPs can match today. |
 
