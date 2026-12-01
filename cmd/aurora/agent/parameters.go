@@ -104,6 +104,11 @@ type Parameters struct {
 	// this host does not collect do not count.
 	StrictRules bool
 
+	// DryRun loads the Sigma rules and IOC files, reports what loaded, and
+	// exits without loading eBPF programs, opening outputs or collecting
+	// events. It fails if a rule or an IOC line cannot be loaded.
+	DryRun bool
+
 	// AuditMode selects where auditd-compatible records (the input of the
 	// SigmaHQ linux/auditd rules) come from:
 	//   "ebpf"   (default) synthesised natively from eBPF; no auditd needed

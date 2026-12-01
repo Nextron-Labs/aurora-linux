@@ -69,7 +69,7 @@ func (a *Agent) Run() error {
 	}
 	defer a.closeOutputs()
 
-	if a.params.LowPrio {
+	if a.params.LowPrio && !a.params.DryRun {
 		if err := syscall.Setpriority(syscall.PRIO_PROCESS, 0, 10); err != nil {
 			log.WithError(err).Warn("Failed to lower process priority; continuing with default priority")
 		} else {
@@ -87,7 +87,11 @@ func (a *Agent) Run() error {
 	}
 
 	a.printWelcomeBanner()
-	log.Info("Aurora Linux detection agent starting")
+	if a.params.DryRun {
+		log.Info("Aurora Linux dry run: checking the configuration, Sigma rules and IOCs; no events are collected")
+	} else {
+		log.Info("Aurora Linux detection agent starting")
+	}
 	log.WithFields(log.Fields{
 		"rules":             a.params.RuleDirs,
 		"filename_iocs":     a.params.FilenameIOCPath,
@@ -114,8 +118,10 @@ func (a *Agent) Run() error {
 		)
 	}
 
-	if err := a.startPprofEndpoint(); err != nil {
-		return err
+	if !a.params.DryRun {
+		if err := a.startPprofEndpoint(); err != nil {
+			return err
+		}
 	}
 
 	// Create correlator
@@ -168,6 +174,10 @@ func (a *Agent) Run() error {
 		return fmt.Errorf("initializing IOC consumer: %w", err)
 	}
 	a.dist.RegisterConsumer(a.ioc)
+
+	if a.params.DryRun {
+		return a.finishDryRun()
+	}
 
 	// Tracepoints need tracefs, which containers and minimal init systems may
 	// not mount. This must happen before the first tracepoint is attached.
@@ -315,6 +325,21 @@ func (a *Agent) Run() error {
 	a.shutdown()
 
 	log.Info("Aurora Linux detection agent stopped")
+	return nil
+}
+
+// finishDryRun ends a dry run after the rules and IOC files were loaded. It
+// fails if a rule or an IOC line could not be loaded; each one was named in a
+// warning. Rules that load but can never match on this host only fail it with
+// --strict-rules, which already stopped the run while loading them.
+func (a *Agent) finishDryRun() error {
+	failedRules := a.consumer.FailedRules()
+	skippedIOCs := a.ioc.SkippedLines()
+	if failedRules > 0 || skippedIOCs > 0 {
+		return fmt.Errorf("dry run failed: %d Sigma rule(s) and %d IOC line(s) could not be loaded (each is named in a warning above)",
+			failedRules, skippedIOCs)
+	}
+	log.Info("Dry run passed: the configuration, Sigma rules and IOC files load; exiting without collecting events")
 	return nil
 }
 
@@ -555,6 +580,13 @@ func (a *Agent) configureLogging() (*log.Logger, error) {
 	}
 	if a.params.NoStdout {
 		matchLogger.SetOutput(io.Discard)
+	}
+
+	// A dry run emits no alerts, so it creates no log file and opens no
+	// network connection.
+	if a.params.DryRun {
+		rollback = false
+		return matchLogger, nil
 	}
 
 	if a.params.LogFile != "" {

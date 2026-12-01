@@ -540,6 +540,12 @@ collect them, and a debug line each. `--strict-rules` fails startup on rules
 that could not be loaded or are excluded by field, not on those excluded by
 logsource (`ExcludedRule.NotApplicable`).
 
+`--dry-run` stops `Agent.Run` after the Sigma and IOC consumers loaded, before
+tracefs, eBPF, DNS and the other providers, and opens no outputs, so it runs
+without root. `finishDryRun` fails on `SigmaConsumer.FailedRules` and
+`ioc.Consumer.SkippedLines`. `--strict-rules` failures already stop it while
+the rules load.
+
 ### Security-hook file/network monitor (`bpf/audit_hooks.c`, `audit_hooks.go`, `watch_registry.go`)
 
 fentry programs on `security_file_open`, `security_path_*`, `security_inode_setattr`,

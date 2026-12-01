@@ -60,6 +60,8 @@ At startup Aurora logs how many rules loaded, failed or were excluded, with one 
 
 Rules for a log source this host doesn't collect, such as the sshd or cron rules without `--syslog-journal` or `--syslog-log`, are not active either. That is expected, so Aurora reports them in one notice that names the services and the flag that collects them; `--verbose` lists each rule. With `--strict-rules`, a rule that could not be loaded or can never match stops the startup; rules for an uncollected log source don't.
 
+To check rules without starting Aurora, for example custom rules before a rollout, use `--dry-run` with the same flags. It reports the same warnings and exits, and it fails if a rule could not be loaded.
+
 Rules only see matching events: a `process_creation` rule never sees a file event, and an `sshd` rule only sees sshd log lines.
 
 ## auditd-style records
