@@ -12,7 +12,6 @@
 #include <bpf/bpf_tracing.h>
 
 #define MAX_FILENAME     256
-#define MAX_WATCHED_DIRS 32
 #define O_CREAT          0100
 
 // Temporary storage for in-flight openat calls, keyed by pid_tgid.
@@ -62,15 +61,6 @@ struct {
 	__type(key, __u32);
 	__type(value, __u8);
 } self_pids SEC(".maps");
-
-// Optional path prefix allowlist. When non-empty, only filenames matching
-// a watched prefix are emitted.
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, MAX_WATCHED_DIRS);
-	__type(key, char[64]);
-	__type(value, __u8);
-} watched_dirs SEC(".maps");
 
 SEC("tracepoint/syscalls/sys_enter_openat")
 int trace_sys_enter_openat(struct trace_event_raw_sys_enter *ctx) {

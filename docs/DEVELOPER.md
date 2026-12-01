@@ -34,7 +34,7 @@ shares **zero code** with it. This is an entirely separate Go codebase.
 
 - Linux kernel 5.8+ with BTF (`/sys/kernel/btf/vmlinux`). See [Kernel support](detection.md#kernel-support)
   for what changes between 5.8 and 5.17+.
-- Runs as root (or with CAP_BPF + CAP_PERFMON + CAP_SYS_PTRACE).
+- Runs as root (or with CAP_BPF + CAP_PERFMON + CAP_SYS_PTRACE, plus CAP_NET_RAW for DNS correlation).
 - Deployed as a systemd service (`deploy/aurora.service`).
 
 ---
@@ -66,7 +66,6 @@ aurora-linux/
 │   │   │   │   ├── audit_hooks.c, syscall_hooks.c  auditd records from LSM hooks / syscall entries
 │   │   │   │   ├── audit_monitor.c                 auditd records from syscall tracepoints (fallback)
 │   │   │   │   ├── tamper_hooks.c, tamper_monitor.c, tamper_lsm.c, whoami.c   anti-tamper
-│   │   │   │   ├── filetime_monitor.c              not built or used (see section 10)
 │   │   │   │   └── include/                        vendored libbpf headers
 │   │   │   ├── generate.go      //go:generate directives for bpf2go
 │   │   │   ├── bpf_stubs.go     Non-Linux stubs (build tag: !linux)
@@ -81,6 +80,7 @@ aurora-linux/
 │   │   ├── audit/               auditd log provider (--audit-mode auditd/both)
 │   │   ├── syslog/              syslog file + journald provider (--syslog-log/--syslog-journal)
 │   │   └── replay/              JSONL replay provider (tests without BPF)
+│   ├── dnscache/                DNS responses → IP→hostname cache for DestinationHostname
 │   ├── distributor/             Event routing + enrichment dispatch (+ replay pipeline tests)
 │   ├── enrichment/              DataFieldsMap, EventEnricher, LRU process correlator
 │   ├── consumer/
@@ -232,10 +232,8 @@ Methods: `Value(key)`, `ForEach(fn)`, `AddField(key, value)`, `RenameField(old, 
 | 0 | `LinuxAudit:Auditd` | auditd log file (`lib/provider/audit`) | service `auditd` |
 | 300 | `LinuxSyslog:Syslog` | syslog files, journald (`lib/provider/syslog`) | service `syslog` plus per-program services (`sshd`, `cron`, `auth`, ...) |
 
-Event ID 2 (file creation time change) is **not implemented**:
-`bpf/filetime_monitor.c` exists but has no `go:generate` directive, loader or
-field mapping. `utimensat` on watched files is reported as an auditd-style
-`PATH` record instead.
+There is no Event ID 2 (file creation time change): `utimensat` on watched
+files is reported as an auditd-style `PATH` record instead.
 
 Category routing lives in `eventCategory()` (`lib/consumer/sigma/sigmaconsumer.go`);
 service routing uses `Services()`. Rules whose product is not `linux`, or whose
@@ -273,9 +271,7 @@ Internal: `ProcessId`, `ParentProcessId`, `CommandLineTruncated`.
 Internal: `User`, `ProcessId`, `FileFlags`.
 
 **Filtering**: BPF-side checks the `O_CREAT` flag. Only successful opens
-(ret >= 0) are emitted. `open`, `creat` and `openat2` are not traced. The
-`watched_dirs` map in `file_monitor.c` is declared but neither populated nor
-consulted.
+(ret >= 0) are emitted. `open`, `creat` and `openat2` are not traced.
 
 ### Event ID 3: network_connection
 
@@ -288,7 +284,7 @@ consulted.
 | `DestinationIp`      | BPF `daddr`, formatted IPv4/IPv6           | `"DestinationIp"`       |
 | `DestinationPort`    | BPF `dport`                                | `"DestinationPort"`     |
 | `Initiated`          | BPF state transition direction             | `"Initiated"`           |
-| `DestinationHostname`| always empty (no DNS correlation yet)      | `"DestinationHostname"` |
+| `DestinationHostname`| `lib/dnscache` (DNS responses seen)        | `"DestinationHostname"` |
 
 Internal: `SourceIp`, `SourcePort`, `User`, `ProcessId`, `Protocol`.
 
@@ -681,28 +677,12 @@ maintenance tooling. The open items below were checked against the code on
   the field check cannot tell, because `SYSCALL` and `a0` are known fields. A
   `socket` syscall-entry program in the audit provider would make it work.
 
-### DestinationHostname via DNS correlation
-
-`DestinationHostname` is always empty. Three of the five SigmaHQ
-`network_connection` rules (crypto mining pools, ngrok, localtonet tunnels)
-and the domain entries of the C2 IOC file need it. A possible approach: trace
-DNS responses (e.g. `udp_recvmsg` with source port 53), parse them in
-userland, keep an IP→hostname LRU cache with a TTL, and look up `daddr` in the
-network event enricher.
-
 ### Ring buffer size configurability
 
 The `--ringbuf-size` flag is validated but not passed to the BPF programs; the
 agent logs a warning when it is changed. The sizes are hardcoded in the C
 sources (8 MB for exec, 4 MB for file/net). Overriding them would use
 `MapSpec.MaxEntries` before loading the collection.
-
-### Unused BPF code
-
-- `bpf/filetime_monitor.c` (Event ID 2, `utimensat`) is not built or loaded.
-  Wire it up (generate directive, loader, field map, category routing) or
-  remove it.
-- The `watched_dirs` map in `file_monitor.c` is never populated or consulted.
 
 ### Process termination tracking
 

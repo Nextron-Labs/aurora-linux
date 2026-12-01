@@ -96,7 +96,7 @@ func (l *Listener) OwnObjects() BPFObjectIDs {
 	if o := l.fileObjs; o != nil {
 		ids.addProgram(o.TraceSysEnterOpenat)
 		ids.addProgram(o.TraceSysExitOpenat)
-		ids.addMaps(o.FileEvents, o.FileLostEvents, o.OpenatArgs, o.SelfPids, o.WatchedDirs)
+		ids.addMaps(o.FileEvents, o.FileLostEvents, o.OpenatArgs, o.SelfPids)
 	}
 	if o := l.netObjs; o != nil {
 		ids.addProgram(o.TraceInetSockSetState)

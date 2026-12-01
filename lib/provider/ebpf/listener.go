@@ -94,6 +94,9 @@ type Listener struct {
 	wg        sync.WaitGroup
 	bootNanos int64 // boot time in nanoseconds (for ktime -> wall clock)
 	selfPID   uint32
+	// hostname returns the name that last resolved to an IP address, for
+	// DestinationHostname; nil leaves the field empty.
+	hostname func(ip string) string
 
 	// Optional init hooks for tests.
 	initExecFn  func() error
@@ -114,6 +117,11 @@ func NewListener(correlator *enrichment.Correlator) *Listener {
 // SetHostPID sets Aurora's pid as the kernel sees it (see DiscoverHostPID);
 // BPF self-exclusion uses it. Must be called before Initialize.
 func (l *Listener) SetHostPID(pid uint32) { l.selfPID = pid }
+
+// SetHostnameLookup sets the function that fills DestinationHostname of
+// network events from the destination IP (see lib/dnscache). Must be called
+// before SendEvents.
+func (l *Listener) SetHostnameLookup(fn func(ip string) string) { l.hostname = fn }
 
 func (l *Listener) Name() string        { return ProviderName }
 func (l *Listener) Description() string { return "eBPF-based telemetry provider for Linux" }
@@ -840,10 +848,15 @@ func (l *Listener) parseNetEvent(data []byte) (*ebpfEvent, error) {
 
 	initiated := raw.Initiated == 1
 
+	hostname := ""
+	if l.hostname != nil {
+		hostname = l.hostname(dstIP)
+	}
+
 	fields := buildNetFieldsMap(
 		pid, uid, image, username,
 		srcIP, raw.Sport, dstIP, raw.Dport,
-		initiated,
+		hostname, initiated,
 	)
 
 	return &ebpfEvent{

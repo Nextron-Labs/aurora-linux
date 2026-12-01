@@ -38,7 +38,6 @@ type fileMonitorObjects struct {
 	FileLostEvents      *ciliumebpf.Map
 	OpenatArgs          *ciliumebpf.Map
 	SelfPids            *ciliumebpf.Map
-	WatchedDirs         *ciliumebpf.Map
 }
 
 func (o *fileMonitorObjects) Close() error { return nil }
