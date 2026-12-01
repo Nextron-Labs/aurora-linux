@@ -520,7 +520,8 @@ keyword lists and rules that contain `---` inside a value, supports `|cidr`,
 and treats `not` over fields the event lacks as true, so `selection and not
 filter` fires when the event has no filter field. `evalBranchForEvidence` in
 `matchdetails.go` re-implements `NodeNot` for match evidence and must agree
-with `NodeNot.Match`. All 211 SigmaHQ `rules/linux` rules load.
+with `NodeNot.Match`. All 244 rules of the shipped set load (SigmaHQ release
+r2026-07-01: 210 from `rules/linux`, 34 from `rules-emerging-threats`).
 
 Wildcard-free and `*`-only string values use `ContainsPattern` and
 `StarPattern` instead of the glob engine; `describeStringMatcherPatterns` in
@@ -667,8 +668,14 @@ maintenance tooling. The open items below were checked against the code on
 ### Sigma engine
 
 - The syslog input does not parse key=value pairs out of sudo log lines, so
-  `lnx_sudo_exploit_cve_2019_14287` (it tests a `USER` field) is excluded as
-  never matching. Parsing them in `lib/provider/syslog` would make it work.
+  the emerging-threats rule `lnx_sudo_exploit_cve_2019_14287` (it tests a
+  `USER` field) is excluded as never matching. Parsing them in
+  `lib/provider/syslog` would make it work.
+- The emerging-threats rule
+  `lnx_auditd_exploit_cve_2026_31431_af_alg_socket_creation` needs `SYSCALL`
+  records for `socket()` (AF_ALG). The audit provider does not build them, and
+  the field check cannot tell, because `SYSCALL` and `a0` are known fields. A
+  `socket` syscall-entry program in the audit provider would make it work.
 
 ### DestinationHostname via DNS correlation
 

@@ -1,4 +1,4 @@
-// Modified by Nextron Systems (Aurora patch: selection_* keyword lists).
+// Modified by Nextron Systems GmbH, 2026. Original: github.com/markuskont/go-sigma-rule-engine v0.3.0 (Apache-2.0). See README.md.
 
 package sigma
 
