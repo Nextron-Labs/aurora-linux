@@ -38,17 +38,23 @@ Aurora captures the command line in the kernel when a process starts, so short-l
 
 Aurora's Sigma engine is a patched copy of [go-sigma-rule-engine](https://github.com/markuskont/go-sigma-rule-engine). It matches strings case-insensitively, as the Sigma specification requires, and supports `|cased`, `|re|i`, `|re|m`, `|re|s` and `|cidr`. It also loads `|all` keyword maps, integer keywords, `selection_*` keyword lists and rules that contain `---` inside a value, and it treats `not` over fields the event lacks as true, so `selection and not filter` fires when the event has no filter field.
 
-How the SigmaHQ Linux rules fare (SigmaHQ, November 2026):
+How the rules Aurora ships fare. The packages and `aurora-util update-signatures` install SigmaHQ release r2026-07-01: `rules/linux` plus the Linux rules from `rules-emerging-threats`, 244 rules in all.
 
 | Folder | Rules that load | Notes |
 |---|---|---|
-| `process_creation` | 123 of 123 | |
+| `process_creation` | 122 of 122 | |
 | `file_event` | 8 of 8 | |
 | `network_connection` | 5 of 5 | 3 of them need DestinationHostname, so only 2 can match |
 | `auditd` | 53 of 53 | All 53 fire on Aurora's records in the test suite |
-| `builtin` | 22 of 22 | Need the syslog input |
+| `builtin` | 22 of 22 | 7 are for one log service (`sshd`, `cron`, `vsftpd`, ...) and need the syslog input. The other 15 are keyword rules, which also search the field values of the eBPF events |
+| `emerging-threats` | 34 of 34 | 20 process, 8 file, 1 auditd, 1 keyword and 4 log-service rules (`sshd`, `auth`, `sudo`) |
 
-All 211 rules load. One of them can never match: `lnx_sudo_exploit_cve_2019_14287` tests a `USER` field that the syslog input does not parse out of sudo log lines, so Aurora excludes it at startup and names the field.
+All 244 rules load. Two of them can never match:
+
+- `lnx_sudo_exploit_cve_2019_14287` (emerging threats) tests a `USER` field that the syslog input does not parse out of sudo log lines, so Aurora excludes it at startup and names the field.
+- `lnx_auditd_exploit_cve_2026_31431_af_alg_socket_creation` (emerging threats) needs `SYSCALL` records for `socket()`, which Aurora does not build. It loads but does not fire.
+
+Without the syslog input, Aurora also excludes the 11 log-service rules, so 233 rules are active.
 
 At startup Aurora logs how many rules loaded, failed or were excluded, and one warning for each rule that was skipped or excluded, with its file, title and the reason (for example `missing condition identifier x` or `logsource service "sshd" is not collected`). A rule is excluded when it can never match on this host: it needs a log source that is not collected (a syslog rule without `--syslog-log`), or a field no enabled source emits (for example `Hashes` or `OriginalFileName` in a process rule), in which case the warning names the fields. A field that only appears inside a negated filter never excludes a rule. With `--strict-rules`, any failed or excluded rule stops the startup.
 

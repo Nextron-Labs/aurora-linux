@@ -67,8 +67,9 @@ builds as part of the Aurora module.
   with a `*`) with a sequence of substring searches. Both use #20's ASCII-only
   case folding, whitespace collapsing and `|cased`, and allocate nothing. Values
   with `?`, `[]`, `{}`, a backslash, or text that is not valid UTF-8 stay on the
-  glob engine, as before. They are 1.4 to 2.6 times faster than the glob engine
-  on a typical command line. One behavior differs, and the new one is correct:
+  glob engine, as before. On a typical command line they are 1.1 to 2.8 times
+  as fast as the glob engine, depending on the pattern and whether it matches
+  (`BenchmarkContainsFastVsGlob`, Apple M5 Pro). One behavior differs, and the new one is correct:
   a pattern such as `ab*ba` no longer matches `aba`, because its prefix and
   suffix cannot overlap. The glob library (gobwas) checks them separately and
   says it does. (`pattern.go`)
