@@ -122,7 +122,6 @@ A cron job can do this every night, see [Installation](docs/installation.md#sche
 
 ## Known Limitations
 
-- A rule of the form `selection and not filter` doesn't fire when the event lacks the filter field.
 - No DNS correlation yet, so rules and IOCs that need the destination hostname can't match.
 - Not yet verified: most kernels from 5.8 to 5.16 (Ubuntu 20.04's 5.11, 5.13 and 5.15 work), and long-running operation.
 

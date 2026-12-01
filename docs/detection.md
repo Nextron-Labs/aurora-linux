@@ -36,7 +36,7 @@ Aurora captures the command line in the kernel when a process starts, so short-l
 
 ## Sigma rule support
 
-Aurora's Sigma engine is a patched copy of [go-sigma-rule-engine](https://github.com/markuskont/go-sigma-rule-engine). It matches strings case-insensitively, as the Sigma specification requires, and supports `|cased`, `|re|i`, `|re|m`, `|re|s` and `|cidr`. It also loads `|all` keyword maps, integer keywords, `selection_*` keyword lists and rules that contain `---` inside a value.
+Aurora's Sigma engine is a patched copy of [go-sigma-rule-engine](https://github.com/markuskont/go-sigma-rule-engine). It matches strings case-insensitively, as the Sigma specification requires, and supports `|cased`, `|re|i`, `|re|m`, `|re|s` and `|cidr`. It also loads `|all` keyword maps, integer keywords, `selection_*` keyword lists and rules that contain `---` inside a value, and it treats `not` over fields the event lacks as true, so `selection and not filter` fires when the event has no filter field.
 
 How the SigmaHQ Linux rules fare (SigmaHQ, November 2026):
 

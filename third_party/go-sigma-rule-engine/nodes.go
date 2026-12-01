@@ -1,3 +1,5 @@
+// Modified by Nextron Systems GmbH, 2026. Original: github.com/markuskont/go-sigma-rule-engine v0.3.0 (Apache-2.0). See README.md.
+
 package sigma
 
 // NodeSimpleAnd is a list of matchers connected with logical conjunction
@@ -64,12 +66,17 @@ type NodeNot struct {
 }
 
 // Match implements Matcher
+//
+// Aurora patch: an event that lacks the fields of the negated branch does not
+// match that branch, so its negation is true (Sigma semantics). Upstream
+// returned "not applicable", which silently disabled every
+// "selection and not filter" rule whenever the event lacked a filter field.
 func (n NodeNot) Match(e Event) (bool, bool) {
 	match, applicable := n.B.Match(e)
 	if !applicable {
-		return match, applicable
+		return true, true
 	}
-	return !match, applicable
+	return !match, true
 }
 
 // NodeAnd is a two element node of a binary tree with Left and Right branches

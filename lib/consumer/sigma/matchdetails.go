@@ -225,13 +225,17 @@ func evalBranchForEvidence(
 	case *sigmaengine.NodeNot:
 		match, applicable, _ := evalBranchForEvidence(b.B, event, !negated, meta)
 		if !applicable {
-			return match, false, nil
+			// The negated branch's fields are absent: its negation is true,
+			// as in the engine's NodeNot.Match.
+			return true, true, nil
 		}
 		return !match, true, nil
 	case sigmaengine.NodeNot:
 		match, applicable, _ := evalBranchForEvidence(b.B, event, !negated, meta)
 		if !applicable {
-			return match, false, nil
+			// The negated branch's fields are absent: its negation is true,
+			// as in the engine's NodeNot.Match.
+			return true, true, nil
 		}
 		return !match, true, nil
 	case *sigmaengine.Selection:

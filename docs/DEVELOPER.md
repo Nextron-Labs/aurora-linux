@@ -309,7 +309,7 @@ Fields: `Image`, `User`, `ProcessId`, `BpfCommand`, `BpfProgramType`,
 | Package | Import Path | Purpose |
 |---------|------------|---------|
 | cilium/ebpf v0.22 | `github.com/cilium/ebpf` | Pure-Go eBPF: load BPF programs, ring buffer, maps. No CGO. |
-| go-sigma-rule-engine v0.3 | `third_party/go-sigma-rule-engine` | Sigma rule parsing and evaluation. Vendored copy of `github.com/markuskont/go-sigma-rule-engine` with Aurora patches (case-insensitive matching, rule-loading fixes). Apache-2.0. |
+| go-sigma-rule-engine v0.3 | `third_party/go-sigma-rule-engine` | Sigma rule parsing and evaluation. Vendored copy of `github.com/markuskont/go-sigma-rule-engine` with Aurora patches (case-insensitive matching, rule-loading fixes, `not` semantics). Apache-2.0. |
 | logrus v1.9 | `github.com/sirupsen/logrus` | Structured logging. |
 | cobra v1.10 | `github.com/spf13/cobra` | CLI framework. |
 | golang-lru/v2 v2.0 | `github.com/hashicorp/golang-lru/v2` | LRU caches (correlator + user cache). |
@@ -429,7 +429,7 @@ Every package has tests. Notable ones:
 | `lib/consumer/ioc/*_test.go` | IOC parsing, filename index, matching, bundled IOC files |
 | `lib/provider/audit/*_test.go`, `lib/provider/syslog/syslog_test.go` | auditd log parsing and tailing (rotation, truncation), syslog parsing and service mapping |
 | `cmd/aurora/...`, `cmd/aurora-util/...` | Flag/config handling, validation, output sinks, update helpers |
-| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go` and `load_test.go` for the patches |
+| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go` and `not_test.go` for the patches |
 
 ### Tests that need extra setup
 
@@ -516,13 +516,13 @@ instead of upstream's case-sensitive regex shortcut. `newRuleFieldPattern` in `m
 rules for match evidence; keep the two in sync.
 
 The engine also loads `|all` keyword maps, integer keywords, `selection_*`
-keyword lists and rules that contain `---` inside a value, and supports
-`|cidr`. All 211 SigmaHQ `rules/linux` rules load.
-
-Remaining gap compared with Sigma semantics: `selection and not filter` does
-not match when the event lacks the filter field. Rules excluded by logsource
-(product/service) are reported at startup; `--strict-rules` fails startup on
-any excluded or unloadable rule.
+keyword lists and rules that contain `---` inside a value, supports `|cidr`,
+and treats `not` over fields the event lacks as true, so `selection and not
+filter` fires when the event has no filter field. `evalBranchForEvidence` in
+`matchdetails.go` re-implements `NodeNot` for match evidence and must agree
+with `NodeNot.Match`. All 211 SigmaHQ `rules/linux` rules load. Rules excluded
+by logsource (product/service) are reported at startup; `--strict-rules` fails
+startup on any excluded or unloadable rule.
 
 ### Security-hook file/network monitor (`bpf/audit_hooks.c`, `audit_hooks.go`, `watch_registry.go`)
 
@@ -651,8 +651,6 @@ maintenance tooling. The open items below were checked against the code on
 
 ### Sigma engine
 
-- `selection and not filter` does not fire when the event lacks the filter
-  field.
 - The startup log counts failed and unsupported rules but does not name
   them.
 

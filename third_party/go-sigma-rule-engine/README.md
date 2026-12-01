@@ -43,7 +43,13 @@ builds as part of the Aurora module.
 - **`|cidr` modifier.** Matches an IP address (IPv4, IPv6, IPv4-mapped IPv6)
   inside one or more networks. An invalid network fails when the rule loads.
   (`ident.go`, `pattern.go`)
-- **Tests:** `load_test.go` is new and covers the five changes above; `modifiers_test.go` is new. In `ident_test.go`, the case that
+- **`not` over absent fields is true.** `selection and not filter` fires when
+  the event has no field the filter tests. Upstream treated the negation as
+  "not applicable", so the whole rule stayed silent. (`nodes.go`) Aurora's
+  `evalBranchForEvidence` in `lib/consumer/sigma/matchdetails.go` follows the
+  same rule.
+- **Tests:** `load_test.go` and `not_test.go` are new and cover the changes
+  above; `modifiers_test.go` is new. In `ident_test.go`, the case that
   tested `/.../` regex keywords now tests them as plain values.
   `parser_test.go` and `tree_test.go` only have comments reformatted by gofmt,
   as do a few comments in `pattern.go`.
