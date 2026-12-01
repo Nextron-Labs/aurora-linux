@@ -41,7 +41,7 @@ If a default IOC file is missing, Aurora warns and runs without it. If a file yo
 | `--tcp-format` | `syslog`, or `json` with `--json` | `syslog` or `json`. |
 | `--udp-target <host:port>` | off | Send alerts over UDP. |
 | `--udp-format` | `syslog`, or `json` with `--json` | `syslog` or `json`. |
-| `--no-stdout` | off | Don't print alerts. Needs a log file, TCP or UDP target. |
+| `--no-stdout` | off | Don't print alerts to standard output. Needs a log file, TCP or UDP target. Aurora's own status messages still go to standard error. |
 | `--throttle-rate <n>` | `1.0` | Maximum alerts per rule per second. `0` turns throttling off. |
 | `--throttle-burst <n>` | `5` | Burst allowed per rule while throttling. |
 

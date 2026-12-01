@@ -71,7 +71,7 @@ func main() {
 	flags.StringVar(&params.LogFileFormat, "logfile-format", "", "Format for log file output (syslog or json)")
 	flags.BoolVar(&params.LowPrio, "low-prio", false, "Run Aurora Agent with low process priority")
 	flags.StringVar(&params.ProcessExclude, "process-exclude", "", "Exclude processes that match this string")
-	flags.BoolVar(&params.NoStdout, "no-stdout", false, "Disable logging to standard output")
+	flags.BoolVar(&params.NoStdout, "no-stdout", false, "Do not write matches and alerts to standard output (needs --logfile, --tcp-target or --udp-target; status messages still go to standard error)")
 	flags.StringVar(&params.TCPFormat, "tcp-format", "", "Format for logs sent via TCP (syslog or json)")
 	flags.StringVar(&params.TCPTarget, "tcp-target", "", "Send logs to this TCP address (host:port)")
 	flags.BoolVar(&params.Trace, "trace", false, "Print tracing information, including observed eBPF events (very verbose)")
