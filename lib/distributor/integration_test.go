@@ -441,12 +441,12 @@ func decodeJSONLines(t *testing.T, buf *bytes.Buffer) []map[string]interface{} {
 // panicConsumer always panics when handling an event.
 type panicConsumer struct{}
 
-func (p *panicConsumer) Name() string           { return "panic-consumer" }
-func (p *panicConsumer) Initialize() error       { return nil }
+func (p *panicConsumer) Name() string      { return "panic-consumer" }
+func (p *panicConsumer) Initialize() error { return nil }
 func (p *panicConsumer) HandleEvent(_ provider.Event) error {
 	panic("deliberate panic in consumer")
 }
-func (p *panicConsumer) Close() error            { return nil }
+func (p *panicConsumer) Close() error { return nil }
 
 // countConsumer counts events received.
 type countConsumer struct {

@@ -6,10 +6,10 @@ import (
 
 // ProcessInfo stores cached data about a previously observed process.
 type ProcessInfo struct {
-	PID            uint32
-	Image          string
-	CommandLine    string
-	User           string
+	PID              uint32
+	Image            string
+	CommandLine      string
+	User             string
 	CurrentDirectory string
 }
 
