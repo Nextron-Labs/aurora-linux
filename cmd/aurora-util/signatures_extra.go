@@ -17,11 +17,16 @@ import (
 const (
 	// defaultSourceSubdir is the archive folder update-signatures installs by default.
 	defaultSourceSubdir = "rules/linux"
-	// otherLinuxDest is where Linux-tagged rules found outside the source
-	// subdir are placed inside the rules directory, keeping their archive path
-	// (for example linux-tagged/rules-emerging-threats/2025/...). Aurora loads
-	// rule directories recursively.
-	otherLinuxDest = "linux-tagged"
+	// emergingThreatsSubdir is the archive folder whose Linux rules are added
+	// to the default install. Other folders (rules-threat-hunting,
+	// rules-placeholder, ...) are left out: hunting rules are too broad to
+	// alert on.
+	emergingThreatsSubdir = "rules-emerging-threats"
+	// emergingThreatsDest is where those rules go inside the rules directory,
+	// keeping their path below rules-emerging-threats (for example
+	// emerging-threats/2025/Exploits/...). Aurora loads rule directories
+	// recursively.
+	emergingThreatsDest = "emerging-threats"
 	// maxRuleFileBytes bounds how much of one archive entry is read to classify it.
 	maxRuleFileBytes = 4 << 20
 )
@@ -60,20 +65,6 @@ func inRetiredDir(entry string) bool {
 		}
 	}
 	return false
-}
-
-// destPathForArchiveEntry returns the path of an archive entry relative to the
-// archive's rules root, so tarballs ("sigma-abc123/rules-x/...") and zips
-// ("rules-x/...") give the same result.
-func destPathForArchiveEntry(entry string) string {
-	entry = path.Clean(strings.TrimPrefix(entry, "/"))
-	parts := strings.Split(entry, "/")
-	for i, p := range parts {
-		if strings.HasPrefix(p, "rules") {
-			return path.Join(parts[i:]...)
-		}
-	}
-	return entry
 }
 
 // forEachArchiveFile calls fn for every regular file in a zip or tar.gz archive.
@@ -136,16 +127,20 @@ func forEachArchiveFile(archivePath string, fn func(name string, r io.Reader) er
 	}
 }
 
-// stageOtherLinuxRules crawls every rule in the archive and copies those with
-// logsource product "linux" into <stagedRules>/linux-tagged, keeping their
-// archive path. Everything under sourceSubdir is skipped, since it is installed
-// in full by the normal extraction, as are deprecated and unsupported rules. It
+// stageEmergingThreatRules copies the rules below rules-emerging-threats that
+// have logsource product "linux" into <stagedRules>/emerging-threats, keeping
+// their path below that folder. Deprecated and unsupported rules are skipped,
+// as is anything under sourceSubdir, which the normal extraction installs. It
 // returns the number of rule files staged.
-func stageOtherLinuxRules(archivePath, sourceSubdir, stagedRules string) (int, error) {
-	dest := filepath.Join(stagedRules, otherLinuxDest)
+func stageEmergingThreatRules(archivePath, sourceSubdir, stagedRules string) (int, error) {
+	dest := filepath.Join(stagedRules, emergingThreatsDest)
 	staged := 0
 	err := forEachArchiveFile(archivePath, func(name string, r io.Reader) error {
 		if !strings.HasSuffix(strings.ToLower(name), ".yml") || inRetiredDir(name) {
+			return nil
+		}
+		rel, inEmerging := relFromArchiveSubdir(name, emergingThreatsSubdir)
+		if !inEmerging || rel == "" {
 			return nil
 		}
 		if _, inSource := relFromArchiveSubdir(name, sourceSubdir); inSource {
@@ -158,7 +153,7 @@ func stageOtherLinuxRules(archivePath, sourceSubdir, stagedRules string) (int, e
 		if !isLinuxRule(data) {
 			return nil
 		}
-		target, err := safeJoin(dest, filepath.FromSlash(destPathForArchiveEntry(name)))
+		target, err := safeJoin(dest, filepath.FromSlash(rel))
 		if err != nil {
 			return err
 		}
@@ -177,26 +172,13 @@ func stageOtherLinuxRules(archivePath, sourceSubdir, stagedRules string) (int, e
 	return staged, nil
 }
 
-// preferAllRulesAsset returns the name of the release's "all rules" archive, if
-// it has one. The rules outside rules/ are only in that archive, and an archive
-// picked just by order in the release could be sigma_core.zip.
-func preferAllRulesAsset(release githubRelease) string {
-	for _, asset := range release.Assets {
-		name := strings.ToLower(asset.Name)
-		if strings.Contains(name, "all_rules") && isArchiveName(name) {
-			return asset.Name
-		}
+// includeEmergingThreats reports whether the Linux rules from
+// rules-emerging-threats should be installed. An explicit flag value always
+// wins. By default they are included, except when --source-subdir was changed
+// away from rules/linux, where adding them would surprise the user.
+func (o signaturesOptions) includeEmergingThreats() bool {
+	if o.IncludeEmergingThreatsSet {
+		return o.IncludeEmergingThreats
 	}
-	return ""
-}
-
-// includeOtherLinuxRules reports whether Linux-tagged rules from outside the
-// source subdir should be installed. An explicit flag value always wins. By
-// default they are included, except when --source-subdir was changed away from
-// rules/linux, where adding them would surprise the user.
-func (o signaturesOptions) includeOtherLinuxRules() bool {
-	if o.IncludeOtherLinuxSet {
-		return o.IncludeOtherLinux
-	}
-	return o.IncludeOtherLinux && path.Clean(strings.Trim(o.SourceSubdir, "/")) == defaultSourceSubdir
+	return o.IncludeEmergingThreats && path.Clean(strings.Trim(o.SourceSubdir, "/")) == defaultSourceSubdir
 }

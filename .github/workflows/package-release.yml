@@ -146,8 +146,16 @@ jobs:
           "${BPFTOOL_CMD:-bpftool}" btf dump file /sys/kernel/btf/vmlinux format c > lib/provider/ebpf/bpf/vmlinux.h
           go generate ./lib/provider/ebpf
 
-      - name: Fetch Sigma Linux rules
-        run: git clone --depth 1 https://github.com/SigmaHQ/sigma.git /tmp/sigma
+      - name: Fetch Sigma rules (latest SigmaHQ release)
+        # The same release "aurora-util update-signatures" installs, so the
+        # first update after an install doesn't change the rule set.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/SigmaHQ/sigma/releases/latest --jq .tag_name)"
+          [[ -n "${tag}" ]]
+          git -c advice.detachedHead=false clone --depth 1 --branch "${tag}" https://github.com/SigmaHQ/sigma.git /tmp/sigma
+          echo "SIGMA_RELEASE=${tag}" >> "${GITHUB_ENV}"
 
       - name: Build aurora binaries
         run: |

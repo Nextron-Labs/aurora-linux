@@ -65,8 +65,8 @@ cp -a "${SIGMA_REPO_DIR}/rules/linux" "${package_root}/sigma-rules/"
 
 # is_linux_rule succeeds for a Sigma rule file with "product: linux" in its
 # logsource block that is not deprecated or unsupported. It reads the block
-# layout the Sigma repository uses; the same rule set as
-# "aurora-util update-signatures", which parses the YAML.
+# layout the Sigma repository uses; "aurora-util update-signatures" applies the
+# same test by parsing the YAML.
 is_linux_rule() {
 	awk '
 		/^logsource:/ { in_ls = 1; next }
@@ -77,24 +77,25 @@ is_linux_rule() {
 	' "$1"
 }
 
-# Besides rules/linux, install every other rule in the Sigma repository that is
-# tagged "product: linux" (for example in rules-emerging-threats). They go to
-# sigma-rules/linux/linux-tagged and keep their path, as "aurora-util update-signatures"
-# does.
-other_linux_count=0
-while IFS= read -r -d '' rel_path; do
-	rel_path="${rel_path#./}"
-	if is_linux_rule "${SIGMA_REPO_DIR}/${rel_path}"; then
-		dest="${package_root}/sigma-rules/linux/linux-tagged/${rel_path}"
-		mkdir -p "$(dirname "${dest}")"
-		cp -p "${SIGMA_REPO_DIR}/${rel_path}" "${dest}"
-		other_linux_count=$((other_linux_count + 1))
-	fi
-done < <(cd "${SIGMA_REPO_DIR}" && find . -type f -name '*.yml' \
-	-path './rules*' \
-	-not -path './rules/linux/*' \
-	-not -path '*/deprecated/*' -not -path '*/unsupported/*' -print0)
-echo "Included ${other_linux_count} Linux-tagged rules from outside rules/linux"
+# Besides rules/linux, install the Linux rules from rules-emerging-threats, as
+# "aurora-util update-signatures" does. They go to
+# sigma-rules/linux/emerging-threats and keep their path below
+# rules-emerging-threats. Other folders such as rules-threat-hunting are left
+# out.
+emerging_count=0
+if [[ -d "${SIGMA_REPO_DIR}/rules-emerging-threats" ]]; then
+	while IFS= read -r -d '' rel_path; do
+		rel_path="${rel_path#./}"
+		if is_linux_rule "${SIGMA_REPO_DIR}/rules-emerging-threats/${rel_path}"; then
+			dest="${package_root}/sigma-rules/linux/emerging-threats/${rel_path}"
+			mkdir -p "$(dirname "${dest}")"
+			cp -p "${SIGMA_REPO_DIR}/rules-emerging-threats/${rel_path}" "${dest}"
+			emerging_count=$((emerging_count + 1))
+		fi
+	done < <(cd "${SIGMA_REPO_DIR}/rules-emerging-threats" && find . -type f -name '*.yml' \
+		-not -path '*/deprecated/*' -not -path '*/unsupported/*' -print0)
+fi
+echo "Included ${emerging_count} Linux rules from rules-emerging-threats"
 chmod 0755 "${package_root}/aurora"
 if [[ -f "${package_root}/aurora-util" ]]; then
 	chmod 0755 "${package_root}/aurora-util"
@@ -105,10 +106,19 @@ if git -C "${SIGMA_REPO_DIR}" rev-parse HEAD >/dev/null 2>&1; then
 	sigma_sha="$(git -C "${SIGMA_REPO_DIR}" rev-parse HEAD)"
 fi
 
+# The release tag, when the clone is checked out at one (the package workflows
+# clone the latest SigmaHQ release, the one "aurora-util update-signatures"
+# installs).
+sigma_release="${SIGMA_RELEASE:-}"
+if [[ -z "${sigma_release}" ]]; then
+	sigma_release="$(git -C "${SIGMA_REPO_DIR}" describe --tags --exact-match 2>/dev/null || true)"
+fi
+
 cat >"${package_root}/sigma-rules/SOURCE.txt" <<EOF
 repo=https://github.com/SigmaHQ/sigma
+release=${sigma_release:-none}
 commit=${sigma_sha}
-included_path=rules/linux,all other rules with product linux
+included_path=rules/linux,rules-emerging-threats (product linux)
 EOF
 
 if [[ -f "LICENSE" ]]; then

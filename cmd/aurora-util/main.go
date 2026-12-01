@@ -49,12 +49,12 @@ type signaturesOptions struct {
 	AssetName    string
 	GitHubToken  string
 	DryRun       bool
-	// IncludeOtherLinux also installs every rule tagged logsource product
-	// "linux" that lies outside SourceSubdir (for example in
-	// rules-emerging-threats), under <rules-dir>/linux-tagged. On by default.
-	IncludeOtherLinux bool
-	// IncludeOtherLinuxSet is true when the user passed the flag.
-	IncludeOtherLinuxSet bool
+	// IncludeEmergingThreats also installs the rules with logsource product
+	// "linux" from rules-emerging-threats, under <rules-dir>/emerging-threats.
+	// On by default.
+	IncludeEmergingThreats bool
+	// IncludeEmergingThreatsSet is true when the user passed the flag.
+	IncludeEmergingThreatsSet bool
 }
 
 type upgradeOptions struct {
@@ -93,7 +93,7 @@ func main() {
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			sigOpts.IncludeOtherLinuxSet = cmd.Flags().Changed("include-other-linux-rules")
+			sigOpts.IncludeEmergingThreatsSet = cmd.Flags().Changed("include-emerging-threats")
 			return runUpdateSignatures(ctx, sigOpts)
 		},
 	}
@@ -101,9 +101,9 @@ func main() {
 	sigCmd.Flags().StringVar(&sigOpts.Version, "version", "latest", "Release tag to fetch (or \"latest\")")
 	sigCmd.Flags().StringVar(&sigOpts.RulesDir, "rules-dir", "/opt/aurora-linux/sigma-rules/rules/linux", "Destination directory for Linux Sigma rules")
 	sigCmd.Flags().StringVar(&sigOpts.SourceSubdir, "source-subdir", defaultSourceSubdir, "Subdirectory inside the release archive to install")
-	sigCmd.Flags().StringVar(&sigOpts.AssetName, "asset", "", "Optional explicit release asset name")
+	sigCmd.Flags().StringVar(&sigOpts.AssetName, "asset", "", "Install this release asset instead of the release's source archive (SigmaHQ's assets leave out low and informational rules)")
 	sigCmd.Flags().StringVar(&sigOpts.GitHubToken, "github-token", "", "Optional GitHub API token (defaults to GITHUB_TOKEN env)")
-	sigCmd.Flags().BoolVar(&sigOpts.IncludeOtherLinux, "include-other-linux-rules", true, "Also install every Linux-tagged rule found outside --source-subdir (for example the Linux rules in rules-emerging-threats) under <rules-dir>/linux-tagged. On by default; use --include-other-linux-rules=false for --source-subdir only. Not applied by default when --source-subdir is changed")
+	sigCmd.Flags().BoolVar(&sigOpts.IncludeEmergingThreats, "include-emerging-threats", true, "Also install the Linux rules from rules-emerging-threats under <rules-dir>/emerging-threats. Use --include-emerging-threats=false for --source-subdir only. Not applied by default when --source-subdir is changed")
 	sigCmd.Flags().BoolVar(&sigOpts.DryRun, "dry-run", false, "Print actions without writing changes")
 
 	var upOpts upgradeOptions
@@ -162,12 +162,8 @@ func runUpdateSignatures(ctx context.Context, opts signaturesOptions) error {
 		return err
 	}
 
-	includeOther := opts.includeOtherLinuxRules()
-	assetName := opts.AssetName
-	if assetName == "" && includeOther {
-		assetName = preferAllRulesAsset(release)
-	}
-	archiveURL, archiveLabel, err := selectSignatureArchive(release, assetName)
+	includeEmerging := opts.includeEmergingThreats()
+	archiveURL, archiveLabel, err := selectSignatureArchive(release, opts.AssetName)
 	if err != nil {
 		return err
 	}
@@ -190,12 +186,12 @@ func runUpdateSignatures(ctx context.Context, opts signaturesOptions) error {
 	}
 
 	fmt.Printf("Prepared %d rule files from %s (%s)\n", filesWritten, release.TagName, archiveLabel)
-	if includeOther {
-		kept, err := stageOtherLinuxRules(archivePath, opts.SourceSubdir, stagedRules)
+	if includeEmerging {
+		kept, err := stageEmergingThreatRules(archivePath, opts.SourceSubdir, stagedRules)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Prepared %d more Linux-tagged rule files from outside %s\n", kept, opts.SourceSubdir)
+		fmt.Printf("Prepared %d Linux rule files from %s\n", kept, emergingThreatsSubdir)
 	}
 	if opts.DryRun {
 		fmt.Printf("[dry-run] Would replace %s\n", opts.RulesDir)
@@ -208,8 +204,8 @@ func runUpdateSignatures(ctx context.Context, opts signaturesOptions) error {
 	}
 
 	includedPath := opts.SourceSubdir
-	if includeOther {
-		includedPath += ",all other rules with product linux"
+	if includeEmerging {
+		includedPath += "," + emergingThreatsSubdir + " (product linux)"
 	}
 	metadataPath, metadataErr := writeSignatureSourceMetadata(opts.RulesDir, opts.Repo, release, archiveURL, includedPath)
 	if metadataErr != nil {
@@ -434,6 +430,17 @@ func selectSignatureArchive(release githubRelease, explicitAsset string) (string
 		return "", "", fmt.Errorf("asset %q not found in release %s", explicitAsset, release.TagName)
 	}
 
+	// The release's source archive holds every rule of the release. Release
+	// assets can be filtered packages: SigmaHQ's sigma_all_rules.zip, for
+	// example, leaves out low and informational rules, which the packages
+	// built from the same release contain.
+	if release.TarballURL != "" {
+		return release.TarballURL, "tarball_url", nil
+	}
+	if release.ZipballURL != "" {
+		return release.ZipballURL, "zipball_url", nil
+	}
+
 	for _, asset := range release.Assets {
 		name := strings.ToLower(asset.Name)
 		if strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tgz") || strings.HasSuffix(name, ".zip") {
@@ -441,13 +448,6 @@ func selectSignatureArchive(release githubRelease, explicitAsset string) (string
 				return asset.BrowserDownloadURL, asset.Name, nil
 			}
 		}
-	}
-
-	if release.TarballURL != "" {
-		return release.TarballURL, "tarball_url", nil
-	}
-	if release.ZipballURL != "" {
-		return release.ZipballURL, "zipball_url", nil
 	}
 
 	return "", "", fmt.Errorf("release %s has no downloadable archive", release.TagName)
@@ -537,7 +537,10 @@ func downloadFile(ctx context.Context, client *http.Client, downloadURL, token, 
 	if err != nil {
 		return fmt.Errorf("creating download request: %w", err)
 	}
-	req.Header.Set("Accept", "application/octet-stream")
+	// Not application/octet-stream: the API's tarball and zipball endpoints
+	// (a release's source archive) answer it with 415. Release asset
+	// downloads accept anything.
+	req.Header.Set("Accept", "*/*")
 	req.Header.Set("User-Agent", "aurora-util")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
