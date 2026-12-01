@@ -165,6 +165,12 @@ func (a *Agent) Run() error {
 	}
 	a.dist.RegisterConsumer(a.ioc)
 
+	// Tracepoints need tracefs, which containers and minimal init systems may
+	// not mount. This must happen before the first tracepoint is attached.
+	if err := ebpfprovider.EnsureTracefs(); err != nil {
+		log.WithError(err).Warn("Monitors that use tracepoints will fail; mount tracefs with: mount -t tracefs nodev /sys/kernel/tracing")
+	}
+
 	// Aurora's pid as the kernel sees it (differs inside a pid namespace);
 	// all BPF self-exclusion and protection maps are keyed by it.
 	hostPID, err := ebpfprovider.DiscoverHostPID()

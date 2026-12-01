@@ -157,6 +157,7 @@ Aurora picks the best implementation the kernel offers and logs which one is act
 
 - Every mode needs BTF (`CONFIG_DEBUG_INFO_BTF=y`, check for `/sys/kernel/btf/vmlinux`). The BPF programs use CO-RE and read the kernel's types from it. Whether a kernel has BTF depends on how the distribution built it, not on the version. Without BTF no eBPF monitor loads and Aurora exits at startup with `kernel too old or BTF disabled ... no BTF found`.
 - Kernels before 5.8 are not supported: Aurora needs the BPF ring buffer.
+- Tracepoints need tracefs. systemd mounts it at `/sys/kernel/tracing`. Where it's missing, for example in a privileged container, Aurora mounts it at startup. If that fails, Aurora logs a warning, and the monitors that use tracepoints stay off.
 - `--tamper-protection enforce` also needs BPF-LSM, see [Anti-tamper](anti-tamper.md#enforce-mode).
 
 Tested kernels:
