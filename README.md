@@ -91,7 +91,7 @@ The most common options:
 | `--json` | JSON output instead of text |
 | `-l, --logfile <path>` | Also write alerts to a file |
 | `--tcp-target`, `--udp-target` | Send alerts to a `host:port` |
-| `--min-level <level>` | Load only rules at or above this level, e.g. `medium` |
+| `--min-level <level>` | Load only rules at or above this level (default `medium`) |
 | `--syslog-log <file>`, `--syslog-journal` | Add syslog or journald input |
 | `--tamper-protection` | `detect` (default), `enforce` or `off` |
 | `-c, --config <file>` | Read options from a YAML file |

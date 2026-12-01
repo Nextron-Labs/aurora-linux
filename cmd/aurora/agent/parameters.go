@@ -66,7 +66,9 @@ type Parameters struct {
 	// ThrottleBurst is the burst size for the per-rule throttle.
 	ThrottleBurst int
 
-	// MinLevel is the minimum Sigma rule level loaded at initialization.
+	// MinLevel is the minimum Sigma rule level loaded at initialization. The
+	// default, medium, leaves out informational and low rules, which on a busy
+	// host produce most of the matches.
 	MinLevel string
 
 	// Verbose enables debug-level logging.
@@ -155,7 +157,7 @@ func DefaultParameters() Parameters {
 		CorrelationCacheSize: 16384,
 		ThrottleRate:         1.0,
 		ThrottleBurst:        5,
-		MinLevel:             "info",
+		MinLevel:             "medium",
 		StatsInterval:        60,
 		SigmaNoCollapseWS:    true,
 	}

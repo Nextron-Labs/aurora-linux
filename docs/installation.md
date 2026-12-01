@@ -68,7 +68,7 @@ The service reads `/opt/aurora-linux/config/aurora.env`:
 | `AURORA_RULES_DIR` | `/opt/aurora-linux/sigma-rules/rules/linux` |
 | `AURORA_LOG_FILE` | `/var/log/aurora-linux/aurora.log` |
 | `AURORA_OUTPUT_FLAG` | `--json` (empty for text output) |
-| `AURORA_EXTRA_ARGS` | Any other flags, e.g. `--min-level medium --syslog-log /var/log/auth.log` |
+| `AURORA_EXTRA_ARGS` | Any other flags, e.g. `--min-level high --syslog-log /var/log/auth.log` |
 
 Restart the service after a change: `sudo systemctl restart aurora`.
 
@@ -135,7 +135,7 @@ sudo systemctl restart aurora
 
 Both commands accept `--version <tag>`, `--dry-run` and `--github-token` (default: the `GITHUB_TOKEN` variable). `upgrade-aurora` replaces only the `aurora` binary, not `aurora-util`, the IOC files or the service files.
 
-`update-signatures` installs the release's source archive, so you get rules of every level, as in the package. Which of them Aurora loads is up to `--min-level`. The default, `info`, loads all of them; `--min-level medium` skips the low and informational ones, for example. `--asset` installs one of the release's packaged archives instead, such as `sigma_core.zip`. SigmaHQ's packaged archives leave out low and informational rules.
+`update-signatures` installs the release's source archive, so you get rules of every level, as in the package. Which of them Aurora loads is up to `--min-level`. The default, `medium`, loads the medium, high and critical rules; `--min-level info` loads all of them. `--asset` installs one of the release's packaged archives instead, such as `sigma_core.zip`. SigmaHQ's packaged archives leave out low and informational rules.
 
 ## Scheduled maintenance
 
