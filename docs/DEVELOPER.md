@@ -429,7 +429,7 @@ Every package has tests. Notable ones:
 | `lib/consumer/ioc/*_test.go` | IOC parsing, filename index, matching, bundled IOC files |
 | `lib/provider/audit/*_test.go`, `lib/provider/syslog/syslog_test.go` | auditd log parsing and tailing (rotation, truncation), syslog parsing and service mapping |
 | `cmd/aurora/...`, `cmd/aurora-util/...` | Flag/config handling, validation, output sinks, update helpers |
-| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go`, `not_test.go`, `skipped_test.go` and `possible_test.go` for the patches |
+| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go`, `not_test.go`, `skipped_test.go`, `possible_test.go` and `fast_matchers_test.go` for the patches |
 
 ### Tests that need extra setup
 
@@ -521,6 +521,12 @@ and treats `not` over fields the event lacks as true, so `selection and not
 filter` fires when the event has no filter field. `evalBranchForEvidence` in
 `matchdetails.go` re-implements `NodeNot` for match evidence and must agree
 with `NodeNot.Match`. All 211 SigmaHQ `rules/linux` rules load.
+
+Wildcard-free and `*`-only string values use `ContainsPattern` and
+`StarPattern` instead of the glob engine; `describeStringMatcherPatterns` in
+`matchdetails.go` reports all three as `<glob>` so evidence is unchanged.
+`fast_matchers_test.go` checks them against the glob engine and an independent
+reference matcher over millions of random inputs.
 
 `Tree.CanMatch` and `Tree.MissingFields` check a rule against the fields an
 event source can emit. The consumer's `Config.FieldKnown` (built by

@@ -414,7 +414,9 @@ func describeStringMatcherPatterns(matcher sigmaengine.StringMatcher, value stri
 			out = append(out, describeStringMatcherPatterns(inner, value)...)
 		}
 		return uniqueStrings(out)
-	case sigmaengine.GlobPattern:
+	case sigmaengine.GlobPattern, sigmaengine.ContainsPattern, sigmaengine.StarPattern:
+		// ContainsPattern and StarPattern replace the glob engine for plain and
+		// "*"-only values, so evidence stays the same.
 		if cur.StringMatch(value) {
 			return []string{"<glob>"}
 		}
