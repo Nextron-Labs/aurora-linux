@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 )
 
 func writeRule(t *testing.T, dir, name, body string) {
@@ -153,5 +156,68 @@ func TestRedactionKeepsPayloadsAndBenignWords(t *testing.T) {
 		if out := sanitizeFieldForLogging("CommandLine", in); strings.Contains(out, secret) {
 			t.Errorf("secret %q survived: %q", secret, out)
 		}
+	}
+}
+
+// Rules that did not load are named at startup, with the reason, one warning
+// per rule; the summary keeps the counts.
+func TestInitializeLogsEverySkippedRuleWithReason(t *testing.T) {
+	hook := logrustest.NewGlobal()
+	defer hook.Reset()
+
+	dir := t.TempDir()
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001",
+		"  product: linux\n  category: process_creation",
+		"  sel:\n    Image|endswith: /bash", "sel"))
+	writeRule(t, dir, "broken_cond.yml", rule("broken", "00000000-0000-0000-0000-000000000002",
+		"  product: linux\n  category: process_creation",
+		"  sel:\n    Image|endswith: /sh", "sel and nothere"))
+	writeRule(t, dir, "aggregation.yml", rule("aggregation", "00000000-0000-0000-0000-000000000003",
+		"  product: linux\n  category: process_creation",
+		"  sel:\n    Image|endswith: /sh", "sel | count() > 3"))
+	writeRule(t, dir, "bad_yaml.yml", "title: x\ndetection: [unclosed\n")
+
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info"})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatal(err)
+	}
+
+	type skipLog struct {
+		message, reason, title string
+	}
+	got := map[string]skipLog{}
+	var summary logrus.Fields
+	for _, e := range hook.AllEntries() {
+		switch {
+		case strings.HasPrefix(e.Message, "Sigma rule skipped"):
+			path, _ := e.Data["rule_path"].(string)
+			reason, _ := e.Data["reason"].(string)
+			title, _ := e.Data["sigma_title"].(string)
+			got[filepath.Base(path)] = skipLog{e.Message, reason, title}
+		case e.Message == "Some Sigma rules are not active":
+			summary = e.Data
+		}
+	}
+
+	want := map[string]struct{ message, reason, title string }{
+		"broken_cond.yml": {"Sigma rule skipped: it could not be loaded", "missing condition identifier nothere", "broken"},
+		"aggregation.yml": {"Sigma rule skipped: it uses an unsupported construct", "aggregation not supported", "aggregation"},
+		"bad_yaml.yml":    {"Sigma rule skipped: it could not be loaded", "invalid YAML", ""},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("skipped warnings = %v, want exactly %d", got, len(want))
+	}
+	for file, w := range want {
+		g, ok := got[file]
+		if !ok {
+			t.Errorf("no warning for %s", file)
+			continue
+		}
+		if g.message != w.message || !strings.Contains(g.reason, w.reason) || g.title != w.title {
+			t.Errorf("%s: got %+v, want message %q, reason containing %q, title %q", file, g, w.message, w.reason, w.title)
+		}
+	}
+	if summary["failed"] != 2 || summary["unsupported"] != 1 {
+		t.Errorf("summary = %v, want failed=2 unsupported=1", summary)
 	}
 }

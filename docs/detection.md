@@ -50,7 +50,7 @@ How the SigmaHQ Linux rules fare (SigmaHQ, November 2026):
 
 All 211 rules load.
 
-At startup Aurora logs how many rules loaded, failed or were excluded. A rule is excluded when it can never match on this host, for example a syslog rule without `--syslog-log`. With `--strict-rules`, any failed or excluded rule stops the startup.
+At startup Aurora logs how many rules loaded, failed or were excluded, and one warning for each rule that was skipped or excluded, with its file, title and the reason (for example `missing condition identifier x` or `logsource service "sshd" is not collected`). A rule is excluded when it can never match on this host, for example a syslog rule without `--syslog-log`. With `--strict-rules`, any failed or excluded rule stops the startup.
 
 Rules only see matching events: a `process_creation` rule never sees a file event, and an `sshd` rule only sees sshd log lines.
 

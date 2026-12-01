@@ -429,7 +429,7 @@ Every package has tests. Notable ones:
 | `lib/consumer/ioc/*_test.go` | IOC parsing, filename index, matching, bundled IOC files |
 | `lib/provider/audit/*_test.go`, `lib/provider/syslog/syslog_test.go` | auditd log parsing and tailing (rotation, truncation), syslog parsing and service mapping |
 | `cmd/aurora/...`, `cmd/aurora-util/...` | Flag/config handling, validation, output sinks, update helpers |
-| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go` and `not_test.go` for the patches |
+| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go`, `not_test.go` and `skipped_test.go` for the patches |
 
 ### Tests that need extra setup
 
@@ -651,8 +651,6 @@ maintenance tooling. The open items below were checked against the code on
 
 ### Sigma engine
 
-- The startup log counts failed and unsupported rules but does not name
-  them.
 
 ### DestinationHostname via DNS correlation
 

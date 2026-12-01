@@ -48,8 +48,13 @@ builds as part of the Aurora module.
   "not applicable", so the whole rule stayed silent. (`nodes.go`) Aurora's
   `evalBranchForEvidence` in `lib/consumer/sigma/matchdetails.go` follows the
   same rule.
-- **Tests:** `load_test.go` and `not_test.go` are new and cover the changes
-  above; `modifiers_test.go` is new. In `ident_test.go`, the case that
+- **`Ruleset.Skipped`.** Names every rule file that did not load: path, the
+  rule's ID and title when it parsed, a one-line reason, and whether the rule
+  was unsupported or broken. It has one entry per file counted in `Failed` or
+  `Unsupported`, sorted by path. Upstream only reports the counts.
+  (`ruleset.go`)
+- **Tests:** `load_test.go`, `not_test.go` and `skipped_test.go` are new and
+  cover the changes above; `modifiers_test.go` is new. In `ident_test.go`, the case that
   tested `/.../` regex keywords now tests them as plain values.
   `parser_test.go` and `tree_test.go` only have comments reformatted by gofmt,
   as do a few comments in `pattern.go`.

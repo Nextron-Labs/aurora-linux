@@ -45,6 +45,20 @@ func (s *SigmaConsumer) Excluded() []ExcludedRule {
 }
 
 func (s *SigmaConsumer) reportCoverage(rs *sigma.Ruleset, excluded []ExcludedRule) {
+	for _, sk := range rs.Skipped {
+		fields := log.Fields{"rule_path": sk.Path, "reason": sk.Reason}
+		if sk.ID != "" {
+			fields["sigma_rule"] = sk.ID
+		}
+		if sk.Title != "" {
+			fields["sigma_title"] = sk.Title
+		}
+		if sk.Unsupported {
+			log.WithFields(fields).Warn("Sigma rule skipped: it uses an unsupported construct")
+		} else {
+			log.WithFields(fields).Warn("Sigma rule skipped: it could not be loaded")
+		}
+	}
 	for _, ex := range excluded {
 		log.WithFields(log.Fields{
 			"rule_path": ex.Path, "sigma_rule": ex.ID, "sigma_title": ex.Title, "reason": ex.Reason,
