@@ -22,7 +22,7 @@ func longExecEvent() *testEvent {
 
 // The index may only skip regexes that cannot match.
 func TestFilenameIndexNeverSkipsAMatch(t *testing.T) {
-	entries, err := loadFilenameIOCs(realFilenameIOCs, true)
+	entries, _, err := loadFilenameIOCs(realFilenameIOCs, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestRequiredLiteralSets(t *testing.T) {
 }
 
 func BenchmarkFilenameIOCsLongExecEvent(b *testing.B) {
-	entries, err := loadFilenameIOCs(realFilenameIOCs, true)
+	entries, _, err := loadFilenameIOCs(realFilenameIOCs, true)
 	if err != nil {
 		b.Fatal(err)
 	}

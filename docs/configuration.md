@@ -15,10 +15,11 @@ Aurora checks its flags at startup and exits with a clear error if one is invali
 | `--rules <dir>` | required | Sigma rule folder, searched recursively. Repeatable. |
 | `--min-level <level>` | `medium` | Load only rules at or above `info`, `low`, `medium`, `high` or `critical`. Informational and low rules describe common activity and produce most of the matches on a busy host. |
 | `--strict-rules` | off | Fail at startup if a rule can't be loaded, or if its log source is collected but it can never match. Rules for a log source this host doesn't collect don't count. |
+| `--dry-run` | off | Load the configuration, the rules and the IOC files, report problems and exit without collecting events. Needs no root. Fails if a rule or an IOC line can't be loaded, and with `--strict-rules` also if a rule can never match. Use it to check rules before a rollout or in CI. |
 | `--filename-iocs <file>` | `resources/iocs/filename-iocs.txt` next to the binary | Filename IOCs, one `REGEX;SCORE[;FALSE_POSITIVE_REGEX]` per line. |
 | `--c2-iocs <file>` | `resources/iocs/c2-iocs.txt` next to the binary | C2 IOCs, one IP or domain per line. Only IPs can match today. |
 
-If a default IOC file is missing, Aurora warns and runs without it. If a file you set explicitly can't be read, startup fails. Malformed IOC lines are skipped with a warning.
+If a default IOC file is missing, Aurora warns and runs without it. If a file you set explicitly can't be read, startup fails. Malformed IOC lines are skipped with a warning, and `--dry-run` fails on them.
 
 ### Event sources
 

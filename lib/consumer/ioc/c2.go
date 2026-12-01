@@ -20,28 +20,29 @@ type c2IOCEntry struct {
 // C2 indicators are inherently high-severity, so they default to a high score.
 const defaultC2Score = 80
 
-func loadC2IOCs(path string, required bool) (map[string]c2IOCEntry, map[string]c2IOCEntry, error) {
+// loadC2IOCs also returns how many lines were skipped as invalid.
+func loadC2IOCs(path string, required bool) (domains, ips map[string]c2IOCEntry, skipped int, err error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return map[string]c2IOCEntry{}, map[string]c2IOCEntry{}, nil
+		return map[string]c2IOCEntry{}, map[string]c2IOCEntry{}, 0, nil
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
 		if required {
-			return nil, nil, missingIOCSourceError("c2", path, err)
+			return nil, nil, 0, missingIOCSourceError("c2", path, err)
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			log.WithField("path", path).Warn("C2 IOC file not found; C2 IOC matching disabled")
 		} else {
 			log.WithError(err).WithField("path", path).Warn("Failed to open C2 IOC file; C2 IOC matching disabled")
 		}
-		return map[string]c2IOCEntry{}, map[string]c2IOCEntry{}, nil
+		return map[string]c2IOCEntry{}, map[string]c2IOCEntry{}, 0, nil
 	}
 	defer f.Close()
 
-	domains := make(map[string]c2IOCEntry)
-	ips := make(map[string]c2IOCEntry)
+	domains = make(map[string]c2IOCEntry)
+	ips = make(map[string]c2IOCEntry)
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
@@ -55,6 +56,7 @@ func loadC2IOCs(path string, required bool) (map[string]c2IOCEntry, map[string]c
 		}
 
 		if strings.ContainsAny(raw, " \t") {
+			skipped++
 			warnSkipIOCLine(path, lineNo, "unexpected whitespace")
 			continue
 		}
@@ -83,8 +85,10 @@ func loadC2IOCs(path string, required bool) (map[string]c2IOCEntry, map[string]c
 			// Give a specific hint when ':' is present — likely a
 			// mistyped score separator (should be ';' not ':').
 			if strings.Contains(indicator, ":") {
+				skipped++
 				warnSkipIOCLine(path, lineNo, "indicator contains ':' (not valid in FQDN — use ';' as score separator)")
 			} else {
+				skipped++
 				warnSkipIOCLine(path, lineNo, "invalid domain or IP")
 			}
 			continue
@@ -94,12 +98,12 @@ func loadC2IOCs(path string, required bool) (map[string]c2IOCEntry, map[string]c
 
 	if err := scanner.Err(); err != nil {
 		if required {
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		log.WithError(err).WithField("path", path).Warn("Error while reading C2 IOC file; using parsed entries")
 	}
 
-	return domains, ips, nil
+	return domains, ips, skipped, nil
 }
 
 func isLikelyDomain(value string) bool {

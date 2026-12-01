@@ -48,6 +48,7 @@ type Consumer struct {
 	idxOnce         sync.Once
 	c2Domains       map[string]c2IOCEntry
 	c2IPs           map[string]c2IOCEntry
+	skippedLines    int
 
 	logger *log.Logger
 
@@ -68,14 +69,15 @@ func (c *Consumer) Initialize() error {
 	c.cfg.FilenameIOCPath = filenamePath
 	c.cfg.C2IOCPath = c2Path
 
-	filenameEntries, err := loadFilenameIOCs(c.cfg.FilenameIOCPath, filenameRequired || c.cfg.FilenameIOCRequired)
+	filenameEntries, filenameSkipped, err := loadFilenameIOCs(c.cfg.FilenameIOCPath, filenameRequired || c.cfg.FilenameIOCRequired)
 	if err != nil {
 		return err
 	}
-	c2Domains, c2IPs, err := loadC2IOCs(c.cfg.C2IOCPath, c2Required || c.cfg.C2IOCRequired)
+	c2Domains, c2IPs, c2Skipped, err := loadC2IOCs(c.cfg.C2IOCPath, c2Required || c.cfg.C2IOCRequired)
 	if err != nil {
 		return err
 	}
+	c.skippedLines = filenameSkipped + c2Skipped
 
 	c.filenameEntries = filenameEntries
 	c.idxOnce.Do(func() { c.filenameIdx = newFilenameIndex(c.filenameEntries) })
@@ -86,6 +88,7 @@ func (c *Consumer) Initialize() error {
 		"filename_iocs": len(c.filenameEntries),
 		"c2_domains":    len(c.c2Domains),
 		"c2_ips":        len(c.c2IPs),
+		"skipped_lines": c.skippedLines,
 		"filename_path": strings.TrimSpace(c.cfg.FilenameIOCPath),
 		"c2_path":       strings.TrimSpace(c.cfg.C2IOCPath),
 	}).Info("IOC sets loaded")
@@ -284,6 +287,10 @@ func sanitizeFieldForLogging(key, value string) string {
 func (c *Consumer) Matches() uint64 {
 	return c.matches.Load()
 }
+
+// SkippedLines returns how many IOC lines were skipped as invalid. Each is
+// named in a startup warning.
+func (c *Consumer) SkippedLines() int { return c.skippedLines }
 
 // Close closes consumer resources.
 func (c *Consumer) Close() error { return nil }

@@ -513,7 +513,7 @@ func TestLoadFilenameIOCsDuplicateDedup(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, _, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}
@@ -538,12 +538,15 @@ func TestLoadFilenameIOCsSkipsMalformedLines(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, skipped, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 valid entry, got %d", len(entries))
+	}
+	if skipped != 4 {
+		t.Fatalf("skipped = %d, want 4 (comments and blank lines do not count)", skipped)
 	}
 	if entries[0].rawPattern != `(?i)/good\.exe` {
 		t.Fatalf("pattern = %q, want (?i)/good\\.exe", entries[0].rawPattern)
@@ -554,7 +557,7 @@ func TestLoadFilenameIOCsSkipsMalformedLines(t *testing.T) {
 }
 
 func TestLoadFilenameIOCsEmptyPath(t *testing.T) {
-	entries, err := loadFilenameIOCs("", true)
+	entries, _, err := loadFilenameIOCs("", true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -578,7 +581,7 @@ func TestLoadC2IOCsCategorizesCorrectly(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -611,7 +614,7 @@ func TestLoadC2IOCsWithScores(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -657,7 +660,7 @@ func TestLoadC2IOCsRejectsWhitespacedLines(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -811,7 +814,7 @@ func TestLoadC2IOCsRejectsMalformedEntries(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -872,7 +875,7 @@ func TestLoadFilenameIOCsThreeFieldFormat(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, _, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}
@@ -929,7 +932,7 @@ func TestLoadFilenameIOCsRejectsMalformedEntries(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, _, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}
@@ -978,4 +981,25 @@ func decodeJSONLines(t *testing.T, out *bytes.Buffer) []map[string]interface{} {
 		t.Fatalf("scanner.Err() = %v", err)
 	}
 	return lines
+}
+
+// SkippedLines adds up the invalid lines of both IOC files, so a dry run can
+// fail on them.
+func TestConsumerSkippedLines(t *testing.T) {
+	dir := t.TempDir()
+	filenamePath := filepath.Join(dir, "filename-iocs.txt")
+	c2Path := filepath.Join(dir, "c2-iocs.txt")
+	if err := os.WriteFile(filenamePath, []byte("/tmp/ok;80\n(bad;80\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c2Path, []byte("# comment\n198.51.100.1\nbad:host\nwith space\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := New(Config{FilenameIOCPath: filenamePath, C2IOCPath: c2Path})
+	if err := c.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.SkippedLines(); got != 3 {
+		t.Fatalf("SkippedLines() = %d, want 3", got)
+	}
 }

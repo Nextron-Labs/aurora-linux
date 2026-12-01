@@ -11,7 +11,7 @@ func TestValidateRealC2IOCs(t *testing.T) {
 	// The IOC file shipped in the packages (repository root).
 	const path = "../../../resources/iocs/c2-iocs.txt"
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -42,7 +42,7 @@ func TestValidateRealFilenameIOCs(t *testing.T) {
 	// The IOC file shipped in the packages (repository root).
 	const path = "../../../resources/iocs/filename-iocs.txt"
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, _, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}

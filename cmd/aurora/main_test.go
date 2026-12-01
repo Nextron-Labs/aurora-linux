@@ -107,6 +107,22 @@ func TestApplyCLIOverrides(t *testing.T) {
 	}
 }
 
+// --dry-run must survive a config file: -c rebuilds the parameters from the
+// file and copies back only the flags given on the command line.
+func TestApplyCLIOverridesKeepsDryRun(t *testing.T) {
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	var cli agent.Parameters
+	flags.BoolVar(&cli.DryRun, "dry-run", false, "")
+	if err := flags.Parse([]string{"--dry-run"}); err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	dst := agent.DefaultParameters()
+	applyCLIOverrides(flags, &dst, cli)
+	if !dst.DryRun {
+		t.Fatal("DryRun should be overridden from CLI")
+	}
+}
+
 func TestApplyCLIOverridesAllowsDisablingSigmaNoCollapseWS(t *testing.T) {
 	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
 	var cli agent.Parameters
