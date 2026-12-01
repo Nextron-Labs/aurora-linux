@@ -34,7 +34,15 @@ func (s *SigmaConsumer) excludeReason(tree *sigma.Tree) string {
 	if service != "" && !s.services[service] {
 		return fmt.Sprintf("logsource service %q is not collected", ls.Service)
 	}
-	return ""
+	if s.fieldKnown == nil {
+		return ""
+	}
+	known := func(f string) bool { return s.fieldKnown(service, f) }
+	if tree.CanMatch(known) {
+		return ""
+	}
+	return fmt.Sprintf("requires field(s) never emitted by the enabled event sources: %s",
+		strings.Join(tree.MissingFields(known), ", "))
 }
 
 // Excluded returns the rules removed because they can never match.

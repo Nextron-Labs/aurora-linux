@@ -429,7 +429,7 @@ Every package has tests. Notable ones:
 | `lib/consumer/ioc/*_test.go` | IOC parsing, filename index, matching, bundled IOC files |
 | `lib/provider/audit/*_test.go`, `lib/provider/syslog/syslog_test.go` | auditd log parsing and tailing (rotation, truncation), syslog parsing and service mapping |
 | `cmd/aurora/...`, `cmd/aurora-util/...` | Flag/config handling, validation, output sinks, update helpers |
-| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go`, `not_test.go` and `skipped_test.go` for the patches |
+| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go`, `not_test.go`, `skipped_test.go` and `possible_test.go` for the patches |
 
 ### Tests that need extra setup
 
@@ -520,9 +520,18 @@ keyword lists and rules that contain `---` inside a value, supports `|cidr`,
 and treats `not` over fields the event lacks as true, so `selection and not
 filter` fires when the event has no filter field. `evalBranchForEvidence` in
 `matchdetails.go` re-implements `NodeNot` for match evidence and must agree
-with `NodeNot.Match`. All 211 SigmaHQ `rules/linux` rules load. Rules excluded
-by logsource (product/service) are reported at startup; `--strict-rules` fails
-startup on any excluded or unloadable rule.
+with `NodeNot.Match`. All 211 SigmaHQ `rules/linux` rules load.
+
+`Tree.CanMatch` and `Tree.MissingFields` check a rule against the fields an
+event source can emit. The consumer's `Config.FieldKnown` (built by
+`fieldCatalog` in `cmd/aurora/agent/agent.go` from `lib/provider/ebpf/fields.go`
+and the syslog provider's `KnownFields`) excludes rules that need a field no
+enabled source emits. When a provider starts emitting a new field, add it to
+the catalog, or rules that use it are excluded. `TestAuditRecordsTriggerSigmaAuditdRules`
+runs with the check on, so a catalog gap for an auditd rule fails it.
+
+Rules excluded by logsource (product/service) or by field are reported at
+startup; `--strict-rules` fails startup on any excluded or unloadable rule.
 
 ### Security-hook file/network monitor (`bpf/audit_hooks.c`, `audit_hooks.go`, `watch_registry.go`)
 
@@ -651,6 +660,9 @@ maintenance tooling. The open items below were checked against the code on
 
 ### Sigma engine
 
+- The syslog input does not parse key=value pairs out of sudo log lines, so
+  `lnx_sudo_exploit_cve_2019_14287` (it tests a `USER` field) is excluded as
+  never matching. Parsing them in `lib/provider/syslog` would make it work.
 
 ### DestinationHostname via DNS correlation
 

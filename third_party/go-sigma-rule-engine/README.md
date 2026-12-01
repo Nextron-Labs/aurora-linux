@@ -53,8 +53,17 @@ builds as part of the Aurora module.
   was unsupported or broken. It has one entry per file counted in `Failed` or
   `Unsupported`, sorted by path. Upstream only reports the counts.
   (`ruleset.go`)
-- **Tests:** `load_test.go`, `not_test.go` and `skipped_test.go` are new and
-  cover the changes above; `modifiers_test.go` is new. In `ident_test.go`, the case that
+- **`Tree.Fields`, `Tree.CanMatch`, `Tree.MissingFields`.** Static analysis of
+  a rule against the fields an event source can emit. `CanMatch(known)` is
+  false if the rule needs a field `known` rejects: a selection needs all its
+  fields, an `or` needs one possible branch, and a negated branch is always
+  satisfiable. `MissingFields(known)` lists the sorted fields that make it
+  impossible and leaves out those that only appear in a negated filter.
+  `Fields()` lists every field in the rule, sorted. Upstream has no such analysis.
+  (`possible.go`)
+- **Tests:** `load_test.go`, `not_test.go`, `skipped_test.go` and
+  `possible_test.go` are new and cover the changes above; `modifiers_test.go`
+  is new. In `ident_test.go`, the case that
   tested `/.../` regex keywords now tests them as plain values.
   `parser_test.go` and `tree_test.go` only have comments reformatted by gofmt,
   as do a few comments in `pattern.go`.

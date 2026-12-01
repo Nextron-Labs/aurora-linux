@@ -224,9 +224,15 @@ func TestAuditRecordsTriggerSigmaAuditdRules(t *testing.T) {
 	dir := auditRulesDir(t)
 	titles := ruleTitles(t, dir)
 
-	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true})
+	// FieldKnown is on, so a rule that needs a field outside the audit field
+	// catalog (IsAuditStyleField) would be excluded here and fail the test.
+	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true,
+		FieldKnown: func(_, field string) bool { return IsAuditStyleField(field) }})
 	if err := c.InitializeWithRules([]string{dir}); err != nil {
 		t.Fatalf("loading rules: %v", err)
+	}
+	for _, ex := range c.Excluded() {
+		t.Errorf("rule %q excluded as never matching: %s", ex.Title, ex.Reason)
 	}
 
 	covered := map[string]bool{}
