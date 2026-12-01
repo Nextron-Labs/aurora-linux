@@ -57,6 +57,22 @@ static __always_inline int emit_named(__u32 op, __u64 uname, __u64 flags, int co
 	return submit(e);
 }
 
+// io_uring_setup: file operations through io_uring are covered by the LSM
+// hooks, but the ring's creation is itself worth seeing (used to evade
+// syscall-based monitoring).
+static __always_inline int emit_io_uring_setup(__u64 entries, int compat)
+{
+	if (is_self())
+		return 0;
+	struct hook_event *e = begin(HOP_IO_URING_SETUP);
+	if (!e)
+		return 0;
+	e->access = (__u32)entries;
+	if (compat)
+		e->flags |= HOOK_F_COMPAT;
+	return submit(e);
+}
+
 #if defined(__TARGET_ARCH_x86)
 // 64-bit ABI: rdi, rsi, rdx ...; i386 ABI: ebx, ecx, edx ...
 // vmlinux.h comes from the build host (possibly arm64, whose pt_regs has no
@@ -94,6 +110,11 @@ int BPF_PROG(sc_delmod64, const struct pt_regs *regs) { return emit_named(HOP_DE
 SEC("fentry/__ia32_sys_delete_module")
 int BPF_PROG(sc_delmod32, const struct pt_regs *regs) { return emit_named(HOP_DELETE_MODULE, A0_32(regs), A1_32(regs), 1); }
 
+SEC("fentry/__x64_sys_io_uring_setup")
+int BPF_PROG(sc_iouring64, const struct pt_regs *regs) { return emit_io_uring_setup(A0_64(regs), 0); }
+SEC("fentry/__ia32_sys_io_uring_setup")
+int BPF_PROG(sc_iouring32, const struct pt_regs *regs) { return emit_io_uring_setup(A0_32(regs), 1); }
+
 #elif defined(__TARGET_ARCH_arm64)
 // AArch64 and AArch32 (compat) both pass arguments in regs[0..]. vmlinux.h
 // comes from the build host (maybe x86), so declare the arm64 layout as a CO-RE
@@ -116,6 +137,8 @@ SEC("fentry/__arm64_sys_memfd_create")
 int BPF_PROG(sc_memfd64, const struct pt_regs *regs) { return emit_named(HOP_MEMFD_CREATE, A0(regs), A1(regs), 0); }
 SEC("fentry/__arm64_sys_delete_module")
 int BPF_PROG(sc_delmod64, const struct pt_regs *regs) { return emit_named(HOP_DELETE_MODULE, A0(regs), A1(regs), 0); }
+SEC("fentry/__arm64_sys_io_uring_setup")
+int BPF_PROG(sc_iouring64, const struct pt_regs *regs) { return emit_io_uring_setup(A0(regs), 0); }
 #endif
 
 char LICENSE[] SEC("license") = "GPL";

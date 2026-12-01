@@ -5,8 +5,8 @@ package ebpf
 //
 //   go generate ./lib/provider/ebpf/
 //
-// The generated files (*_bpfel.go and *_bpfel.o) are checked into the repo
-// so that `go build` works without clang installed.
+// The generated files (*_bpfel.go and *_bpfel.o) are git-ignored; `make build`
+// regenerates them when they are missing.
 
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang execMonitor bpf/exec_monitor.c -- -I./bpf/include -I/usr/include -I./bpf/headers
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang fileMonitor bpf/file_monitor.c -- -I./bpf/include -I/usr/include -I./bpf/headers

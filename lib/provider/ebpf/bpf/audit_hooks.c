@@ -427,4 +427,121 @@ int BPF_PROG(hook_kernel_read_file, struct file *file, enum kernel_read_file_id 
 	return submit(e);
 }
 
+// ---------------------------------------------------------------------------
+// Privilege changes, mounts and listeners (no file watch involved)
+// ---------------------------------------------------------------------------
+
+#define LSM_SETID_ID  1
+#define LSM_SETID_RE  2
+#define LSM_SETID_RES 4
+#define LSM_SETID_FS  8
+
+// setuid family. Only the change that matters is reported: a process whose
+// effective uid was not 0 becoming root (su/sudo/setuid binaries and exploits).
+SEC("fentry/security_task_fix_setuid")
+int BPF_PROG(hook_fix_setuid, struct cred *new, const struct cred *old, int flags)
+{
+	__u32 neweuid = BPF_CORE_READ(new, euid.val);
+	if (neweuid != 0 || BPF_CORE_READ(old, euid.val) == 0 || is_self())
+		return 0;
+	struct hook_event *e = begin(HOP_SETUID);
+	if (!e)
+		return 0;
+	e->access = flags;
+	e->mode = neweuid;
+	e->watch_id = BPF_CORE_READ(new, uid.val);
+	e->watch_id2 = BPF_CORE_READ(new, suid.val);
+	return submit(e);
+}
+
+// kernel_cap_t is {u32 cap[2]} before 6.3 and {u64 val} after.
+struct kernel_cap_struct___val {
+	__u64 val;
+} __attribute__((preserve_access_index));
+
+static __always_inline __u64 cap_bits(const kernel_cap_t *c)
+{
+	if (bpf_core_field_exists(((struct kernel_cap_struct___val *)0)->val)) {
+		__u64 v = 0;
+		BPF_CORE_READ_INTO(&v, (const struct kernel_cap_struct___val *)c, val);
+		return v;
+	}
+	__u32 lo = 0, hi = 0;
+	BPF_CORE_READ_INTO(&lo, c, cap[0]);
+	BPF_CORE_READ_INTO(&hi, c, cap[1]);
+	return ((__u64)hi << 32) | lo;
+}
+
+// CAP_DAC_OVERRIDE, CAP_SETGID, CAP_SETUID, CAP_NET_ADMIN, CAP_SYS_MODULE,
+// CAP_SYS_RAWIO, CAP_SYS_PTRACE, CAP_SYS_ADMIN, CAP_PERFMON, CAP_BPF
+#define DANGEROUS_CAPS ((1ULL << 1) | (1ULL << 6) | (1ULL << 7) | (1ULL << 12) | \
+			(1ULL << 16) | (1ULL << 17) | (1ULL << 19) | (1ULL << 21) | \
+			(1ULL << 38) | (1ULL << 39))
+
+// capset(): reported when the caller gains a dangerous capability.
+SEC("fentry/security_capset")
+int BPF_PROG(hook_capset, struct cred *new, const struct cred *old,
+	     const kernel_cap_t *effective, const kernel_cap_t *inheritable,
+	     const kernel_cap_t *permitted)
+{
+	__u64 gained = cap_bits(effective) & ~cap_bits(&old->cap_effective) & DANGEROUS_CAPS;
+	if (!gained || is_self())
+		return 0;
+	struct hook_event *e = begin(HOP_CAPSET);
+	if (!e)
+		return 0;
+	e->watch_id = (__u32)gained;
+	e->watch_id2 = (__u32)(gained >> 32);
+	return submit(e);
+}
+
+SEC("fentry/security_sb_mount")
+int BPF_PROG(hook_sb_mount, const char *dev_name, const struct path *path,
+	     const char *type, unsigned long flags, void *data)
+{
+	if (is_self())
+		return 0;
+	struct hook_event *e = begin(HOP_MOUNT);
+	if (!e)
+		return 0;
+	set_path(e, path, NULL);
+	e->mode = (__u32)flags;
+	// path2 = "<fstype>\0<device>"; the fstype slot is always present (empty
+	// for bind and remount, where type is NULL) so userland can split it.
+	int n = 0;
+	if (type)
+		n = bpf_probe_read_kernel_str(e->path2, 64, type);
+	if (n <= 0) {
+		e->path2[0] = 0;
+		n = 1;
+	}
+	if (dev_name && n < 64) {
+		int m = bpf_probe_read_kernel_str(&e->path2[n & 63], 256, dev_name);
+		if (m > 0)
+			n += m;
+	}
+	e->path2_len = n;
+	return submit(e);
+}
+
+SEC("fentry/security_socket_listen")
+int BPF_PROG(hook_socket_listen, struct socket *sock, int backlog)
+{
+	if (is_self())
+		return 0;
+	struct sock *sk = BPF_CORE_READ(sock, sk);
+	if (!sk)
+		return 0;
+	__u16 family = BPF_CORE_READ(sk, __sk_common.skc_family);
+	if (family != AF_INET && family != AF_INET6)
+		return 0;
+	struct hook_event *e = begin(HOP_LISTEN);
+	if (!e)
+		return 0;
+	e->access = BPF_CORE_READ(sk, __sk_common.skc_num); // host byte order; 0 = not bound yet
+	e->mode = family;
+	e->watch_id = backlog;
+	return submit(e);
+}
+
 char LICENSE[] SEC("license") = "GPL";

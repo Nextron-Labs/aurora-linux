@@ -66,6 +66,11 @@ Aurora builds those records itself from eBPF (`--audit-mode ebpf`, the default),
 | `SYSCALL` | Process start; network connect, syslog and module-load hooks; `sysinfo`, `personality`, `memfd_create`, `delete_module` | Web shells (`euid=33`), suspicious executable folders, `insmod`, clearing dmesg, disabling ASLR, port scans |
 | `PATH` | File open, create, delete, rename, link, attribute and truncate hooks | Config tampering, `/etc/ld.so.preload`, sysrq, new systemd units, shell profile changes, system discovery |
 | `SERVICE_STOP`, `ADD_USER` | Inferred from `systemctl stop`, `ufw disable`, `useradd`, ... | Disabled firewalls, new accounts |
+| `SYSCALL` for `setuid`, `setreuid`, `setresuid`, `setfsuid` | `security_task_fix_setuid` hook; only when a process's effective uid goes from non-root to 0. `a0`-`a2` are the new uid, euid and saved uid. `key=privilege_escalation` | No SigmaHQ rule yet. Fires on every `sudo` and `su`, since they switch euid |
+| `SYSCALL` for `capset` | `security_capset` hook; only when the caller gains one of `CAP_DAC_OVERRIDE`, `CAP_SETGID`, `CAP_SETUID`, `CAP_NET_ADMIN`, `CAP_SYS_MODULE`, `CAP_SYS_RAWIO`, `CAP_SYS_PTRACE`, `CAP_SYS_ADMIN`, `CAP_PERFMON`, `CAP_BPF`. `a0` is the gained set. `key=capability_gain` | No SigmaHQ rule yet |
+| `SYSCALL` + `PATH` for `mount` | `security_sb_mount` hook. `SYSCALL` has `a3` (mount flags) and `fstype`; `PATH` item 0 is the target, item 1 the device or bind source. `key=mount` | No SigmaHQ rule yet |
+| `SYSCALL` for `listen` | `security_socket_listen` hook, IPv4 and IPv6. `lport` is the local port (0 if not bound yet), `a1` the backlog. `key=network_listen` | No SigmaHQ rule yet |
+| `SYSCALL` for `io_uring_setup` | Syscall entry points, 32-bit callers included. `a0` is the ring size | No SigmaHQ rule yet |
 
 ### How file watches work
 
@@ -90,6 +95,9 @@ Writes to exactly-named watched files (such as `ld.so.preload`) are also matched
 
 - No `TTY` / `USER_TTY` records (`pam_tty_audit` keylogging).
 - `SERVICE_STOP` and `ADD_USER` come from the command line, not from systemd or shadow-utils.
+- The `mount` record comes from the classic `mount(2)` path. Mounts made through the new mount API (`fsopen`, `fsconfig`, `fsmount`, `move_mount`) are not reported.
+- The `setuid` and `capset` records are filtered in the kernel and only report privilege gains, not every call.
+- Process exit is not reported: no rule uses it.
 - There is no `exit` value. `success=yes` means the kernel's permission checks passed.
 - `sysinfo`, `personality`, `memfd_create` and `delete_module` have no security hook. Aurora reads them at the syscall entry points, including 32-bit callers.
 - On Docker hosts, "Special File Creation via Mknod Syscall" fires for every FIFO that `dockerd` creates, as it would with auditd.

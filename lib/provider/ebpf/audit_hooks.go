@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strconv"
+	"strings"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 )
@@ -31,6 +32,11 @@ const (
 	hookOpPersonality
 	hookOpMemfdCreate
 	hookOpDeleteModule
+	hookOpSetuid
+	hookOpCapset
+	hookOpMount
+	hookOpListen
+	hookOpIoUringSetup
 )
 
 // hook_event.flags (HOOK_F_* in aurora_hooks.h)
@@ -101,7 +107,8 @@ var hookSyscallNames = map[uint32]string{
 	hookOpSetattr: "chmod", hookOpTruncate: "ftruncate", hookOpConnect: "connect",
 	hookOpSyslog: "syslog", hookOpInitModule: "init_module", hookOpFinitModule: "finit_module",
 	hookOpSysinfo: "sysinfo", hookOpPersonality: "personality", hookOpMemfdCreate: "memfd_create",
-	hookOpDeleteModule: "delete_module",
+	hookOpDeleteModule: "delete_module", hookOpSetuid: "setuid", hookOpCapset: "capset",
+	hookOpMount: "mount", hookOpListen: "listen", hookOpIoUringSetup: "io_uring_setup",
 }
 
 // hookPathItem is one PATH record candidate.
@@ -151,6 +158,30 @@ func auditRecordsForHook(raw *bpfHookEvent, p *auditProc, watches *watchSet, reg
 		return []provider.Event{p.syscallRecord()}
 	case hookOpInitModule, hookOpFinitModule:
 		return []provider.Event{p.syscallRecord()}
+	case hookOpSetuid:
+		p.syscallName = setuidSyscallName(raw.Access)
+		p.key = "privilege_escalation"
+		a := [4]uint64{uint64(raw.WatchID), uint64(raw.Mode), uint64(raw.WatchID2)}
+		p.a = &a
+		return []provider.Event{p.syscallRecord()}
+	case hookOpCapset:
+		p.key = "capability_gain"
+		a := [4]uint64{uint64(raw.WatchID2)<<32 | uint64(raw.WatchID)}
+		p.a = &a
+		return []provider.Event{p.syscallRecord()}
+	case hookOpIoUringSetup:
+		a := [4]uint64{uint64(raw.Access)}
+		p.a = &a
+		return []provider.Event{p.syscallRecord()}
+	case hookOpListen:
+		p.key = "network_listen"
+		a := [4]uint64{0, uint64(raw.WatchID)}
+		p.a = &a
+		rec := p.syscallRecord()
+		rec.fields.AddField("lport", strconv.Itoa(int(raw.Access)))
+		return []provider.Event{rec}
+	case hookOpMount:
+		return mountRecords(raw, p)
 	}
 
 	var items []hookPathItem
@@ -242,4 +273,54 @@ func resolveHookName(it hookPathItem, watches *watchSet, reg *watchRegistry) (na
 		}
 	}
 	return "", "", false
+}
+
+// setuidSyscallName names the syscall behind an LSM_SETID_* flag.
+func setuidSyscallName(flags uint32) string {
+	switch flags {
+	case 1:
+		return "setuid"
+	case 2:
+		return "setreuid"
+	case 4:
+		return "setresuid"
+	case 8:
+		return "setfsuid"
+	}
+	return "setuid"
+}
+
+// mountRecords builds SYSCALL (a3 = mount flags, fstype) and PATH records
+// (target, then device or bind source) for a mount. raw.Path2 holds
+// "<fstype>\x00<device>".
+func mountRecords(raw *bpfHookEvent, p *auditProc) []provider.Event {
+	p.key = "mount"
+	a := [4]uint64{0, 0, 0, uint64(raw.Mode)}
+	p.a = &a
+	var fstype, dev string
+	if b := raw.Path2[:min(int(raw.Path2Len), len(raw.Path2))]; len(b) > 0 {
+		parts := strings.SplitN(string(b), "\x00", 3)
+		fstype = parts[0]
+		if len(parts) > 1 {
+			dev = parts[1]
+		}
+	}
+	sc := p.syscallRecord()
+	if fstype != "" {
+		sc.fields.AddField("fstype", fstype)
+	}
+	events := []provider.Event{sc}
+	for i, name := range []string{boundedStr(raw.Path[:], raw.PathLen), dev} {
+		if name == "" {
+			continue
+		}
+		pp := *p
+		pp.a = nil
+		rec := pp.baseFields("PATH")
+		rec.AddField("item", strconv.Itoa(i))
+		rec.AddField("name", name)
+		rec.AddField("nametype", "NORMAL")
+		events = append(events, pp.event(rec))
+	}
+	return events
 }

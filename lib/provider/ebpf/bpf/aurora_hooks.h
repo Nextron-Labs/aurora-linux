@@ -58,6 +58,11 @@ enum hook_op {
 	HOP_PERSONALITY,
 	HOP_MEMFD_CREATE,
 	HOP_DELETE_MODULE,
+	HOP_SETUID,        // access=LSM_SETID_*, mode=new euid, watch_id=new uid, watch_id2=new suid
+	HOP_CAPSET,        // watch_id/watch_id2 = low/high 32 bits of the gained dangerous caps
+	HOP_MOUNT,         // path=target, path2="<fstype>\0<device>", mode=mount flags
+	HOP_LISTEN,        // access=local port, mode=family, watch_id=backlog
+	HOP_IO_URING_SETUP, // access=entries
 };
 
 // hook_event.flags
