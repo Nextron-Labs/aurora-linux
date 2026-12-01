@@ -366,6 +366,67 @@ int BPF_PROG(hook_path_symlink, const struct path *dir, struct dentry *dentry, c
 }
 
 // ---------------------------------------------------------------------------
+// forgetting removed inodes
+// ---------------------------------------------------------------------------
+
+#ifndef RENAME_EXCHANGE
+#define RENAME_EXCHANGE (1 << 1)
+#endif
+
+// A watch is keyed by inode number. When the last name of a watched inode
+// goes away, the file system hands that number to the next new file, and an
+// entry left in watch_inodes would match it: its events would be reported
+// under the deleted file's name (userdel -r, then /etc/group+ showed up as
+// /home/<user>/.bashrc). Drop the entry before the removal happens.
+//
+// These are security_inode_* hooks, not security_path_*: they exist without
+// CONFIG_SECURITY_PATH, where removals are recorded by the syscall
+// tracepoints. fexit, so a removal some LSM refused keeps its watch. Userland
+// re-syncs after a watched removal, which restores the watch if the removal
+// still fails later on.
+static __always_inline void forget_removed(struct dentry *d)
+{
+	struct inode *inode = d ? BPF_CORE_READ(d, d_inode) : NULL;
+	if (!inode)
+		return;
+	__u32 fmt = BPF_CORE_READ(inode, i_mode) & S_IFMT;
+	// Another hard link keeps a file alive under its other name. A removed
+	// directory is gone whatever its link count.
+	if (fmt != S_IFDIR && BPF_CORE_READ(inode, i_nlink) > 1)
+		return;
+	struct inode_key k = {};
+	k.ino = BPF_CORE_READ(inode, i_ino);
+	k.dev = BPF_CORE_READ(inode, i_sb, s_dev);
+	bpf_map_delete_elem(&watch_inodes, &k);
+}
+
+SEC("fexit/security_inode_unlink")
+int BPF_PROG(hook_forget_unlink, struct inode *dir, struct dentry *dentry, int ret)
+{
+	if (ret == 0)
+		forget_removed(dentry);
+	return 0;
+}
+
+SEC("fexit/security_inode_rmdir")
+int BPF_PROG(hook_forget_rmdir, struct inode *dir, struct dentry *dentry, int ret)
+{
+	if (ret == 0)
+		forget_removed(dentry);
+	return 0;
+}
+
+SEC("fexit/security_inode_rename")
+int BPF_PROG(hook_forget_rename, struct inode *old_dir, struct dentry *old_dentry,
+	     struct inode *new_dir, struct dentry *new_dentry, unsigned int flags, int ret)
+{
+	// The target a rename replaces loses its name; an exchange keeps both.
+	if (ret == 0 && !(flags & RENAME_EXCHANGE))
+		forget_removed(new_dentry);
+	return 0;
+}
+
+// ---------------------------------------------------------------------------
 // non-file records
 // ---------------------------------------------------------------------------
 
