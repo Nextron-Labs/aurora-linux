@@ -13,8 +13,8 @@ Aurora checks its flags at startup and exits with a clear error if one is invali
 | Flag | Default | Description |
 |---|---|---|
 | `--rules <dir>` | required | Sigma rule folder, searched recursively. Repeatable. |
-| `--min-level <level>` | `info` | Load only rules at or above `info`, `low`, `medium`, `high` or `critical`. |
-| `--strict-rules` | off | Fail at startup if a rule can't be loaded or can never match on this host. |
+| `--min-level <level>` | `medium` | Load only rules at or above `info`, `low`, `medium`, `high` or `critical`. Informational and low rules describe common activity and produce most of the matches on a busy host. |
+| `--strict-rules` | off | Fail at startup if a rule can't be loaded, or if its log source is collected but it can never match. Rules for a log source this host doesn't collect don't count. |
 | `--filename-iocs <file>` | `resources/iocs/filename-iocs.txt` next to the binary | Filename IOCs, one `REGEX;SCORE[;FALSE_POSITIVE_REGEX]` per line. |
 | `--c2-iocs <file>` | `resources/iocs/c2-iocs.txt` next to the binary | C2 IOCs, one IP or domain per line. Only IPs can match today. |
 
@@ -41,7 +41,7 @@ If a default IOC file is missing, Aurora warns and runs without it. If a file yo
 | `--tcp-format` | `syslog`, or `json` with `--json` | `syslog` or `json`. |
 | `--udp-target <host:port>` | off | Send alerts over UDP. |
 | `--udp-format` | `syslog`, or `json` with `--json` | `syslog` or `json`. |
-| `--no-stdout` | off | Don't print alerts. Needs a log file, TCP or UDP target. |
+| `--no-stdout` | off | Don't print alerts to standard output. Needs a log file, TCP or UDP target. Aurora's own status messages still go to standard error. |
 | `--throttle-rate <n>` | `1.0` | Maximum alerts per rule per second. `0` turns throttling off. |
 | `--throttle-burst <n>` | `5` | Burst allowed per rule while throttling. |
 
@@ -73,7 +73,7 @@ The log file, TCP and UDP targets receive Sigma, IOC and tamper alerts.
 ```yaml
 rules:
   - /opt/aurora-linux/sigma-rules/rules/linux
-min-level: medium
+min-level: high
 logfile: /var/log/aurora-linux/aurora.log
 logfile-format: json
 tcp-target: siem.example.com:514

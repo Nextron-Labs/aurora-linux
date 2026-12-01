@@ -66,15 +66,58 @@ func TestInitializeExcludesRulesThatCanNeverMatch(t *testing.T) {
 	}
 }
 
-func TestStrictRulesFailsOnExcluded(t *testing.T) {
+func TestStrictRulesIgnoresUncollectedLogsources(t *testing.T) {
 	dir := t.TempDir()
 	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001",
 		"  product: linux", "  sel:\n    Image: /bin/sh", "sel"))
 	writeRule(t, dir, "win.yml", rule("win", "00000000-0000-0000-0000-000000000002",
 		"  product: windows", "  sel:\n    Image: c", "sel"))
+	writeRule(t, dir, "sshd.yml", rule("sshd", "00000000-0000-0000-0000-000000000003",
+		"  product: linux\n  service: sshd", "  sel:\n    - 'Failed password'", "sel"))
+	var hinted []string
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info", StrictRules: true,
+		ServiceHint: func(svcs []string) string { hinted = svcs; return "enable it" }})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatalf("rules for uncollected logsources must not fail --strict-rules: %v", err)
+	}
+	ex := c.Excluded()
+	if len(ex) != 2 {
+		t.Fatalf("excluded = %v, want win and sshd", ex)
+	}
+	for _, e := range ex {
+		if !e.NotApplicable {
+			t.Errorf("%s: NotApplicable = false, want true (%s)", e.Title, e.Reason)
+		}
+	}
+	if len(hinted) != 1 || hinted[0] != "sshd" {
+		t.Fatalf("ServiceHint got %v, want [sshd]", hinted)
+	}
+}
+
+func TestStrictRulesFailsOnRulesThatCanNeverMatch(t *testing.T) {
+	dir := t.TempDir()
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001",
+		"  product: linux\n  category: process_creation", "  sel:\n    Image: /bin/sh", "sel"))
+	writeRule(t, dir, "needs_hashes.yml", rule("needs hashes", "00000000-0000-0000-0000-000000000002",
+		"  product: linux\n  category: process_creation", "  sel:\n    Hashes|contains: abc", "sel"))
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info", StrictRules: true,
+		FieldKnown: func(_, field string) bool { return field == "Image" }})
+	err := c.InitializeWithRules([]string{dir})
+	if err == nil || !strings.Contains(err.Error(), "strict-rules: 1 rule(s) can never match and 0 could not be loaded") {
+		t.Fatalf("expected strict-rules error for the field exclusion, got %v", err)
+	}
+}
+
+func TestStrictRulesFailsOnUnloadableRules(t *testing.T) {
+	dir := t.TempDir()
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001",
+		"  product: linux", "  sel:\n    Image: /bin/sh", "sel"))
+	writeRule(t, dir, "broken.yml", rule("broken", "00000000-0000-0000-0000-000000000002",
+		"  product: linux", "  sel:\n    Image: /bin/sh", "missing_identifier"))
 	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info", StrictRules: true})
-	if err := c.InitializeWithRules([]string{dir}); err == nil || !strings.Contains(err.Error(), "strict-rules") {
-		t.Fatalf("expected strict-rules error, got %v", err)
+	err := c.InitializeWithRules([]string{dir})
+	if err == nil || !strings.Contains(err.Error(), "0 rule(s) can never match and 1 could not be loaded") {
+		t.Fatalf("expected strict-rules error for the unloadable rule, got %v", err)
 	}
 }
 

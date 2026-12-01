@@ -66,7 +66,9 @@ type Parameters struct {
 	// ThrottleBurst is the burst size for the per-rule throttle.
 	ThrottleBurst int
 
-	// MinLevel is the minimum Sigma rule level loaded at initialization.
+	// MinLevel is the minimum Sigma rule level loaded at initialization. The
+	// default, medium, leaves out informational and low rules, which on a busy
+	// host produce most of the matches.
 	MinLevel string
 
 	// Verbose enables debug-level logging.
@@ -97,8 +99,9 @@ type Parameters struct {
 	// BPF-LSM deny hooks; blocks other tracing eBPF tools) or "off".
 	TamperProtection string
 
-	// StrictRules makes startup fail if any Sigma rule cannot be loaded or can
-	// never match on this host (its logsource is not collected).
+	// StrictRules makes startup fail if a Sigma rule cannot be loaded, or if
+	// its logsource is collected but it can never match. Rules for a logsource
+	// this host does not collect do not count.
 	StrictRules bool
 
 	// AuditMode selects where auditd-compatible records (the input of the
@@ -155,7 +158,7 @@ func DefaultParameters() Parameters {
 		CorrelationCacheSize: 16384,
 		ThrottleRate:         1.0,
 		ThrottleBurst:        5,
-		MinLevel:             "info",
+		MinLevel:             "medium",
 		StatsInterval:        60,
 		SigmaNoCollapseWS:    true,
 	}
