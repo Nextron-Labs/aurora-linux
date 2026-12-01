@@ -117,7 +117,7 @@ Domain entries match through DestinationHostname, which needs [DNS correlation](
 
 IOCs are checked against the Sysmon-style events only, not against auditd-style records or syslog lines.
 
-IOC alerts carry `ioc_type`, `ioc_field`, `ioc_value`, `ioc_score` and `ioc_level`. The score maps to a level:
+IOC alerts carry `ioc_type`, `ioc_field`, `ioc_value`, `ioc_score` and `ioc_level`. The score maps to a level, which is also the alert's `level`:
 
 | Score | Level |
 |---|---|
@@ -125,7 +125,7 @@ IOC alerts carry `ioc_type`, `ioc_field`, `ioc_value`, `ioc_score` and `ioc_leve
 | 75+ | high |
 | 60+ | medium |
 | 40+ | low |
-| below 40 | info |
+| below 40 | informational |
 
 
 ## DNS correlation
@@ -152,7 +152,7 @@ sudo ./aurora --rules /path/to/sigma/rules/linux --syslog-log /var/log/messages 
 sudo ./aurora --rules /path/to/sigma/rules/linux --syslog-journal
 ```
 
-- Lines become the fields `message`, `program`, `pid`, `hostname`, `facility`, `severity` and `raw`. RFC 3164, RFC 5424 and bare lines are supported.
+- Lines become the fields `message`, `program`, `pid`, `hostname`, `facility`, `severity` and `raw`. RFC 3164, RFC 5424 and bare lines are supported. In an alert, `message` appears as `event_message`.
 - Files are followed from their end and across log rotation.
 - A rule for a service only sees lines from that service. For example, the cron rule only sees lines from `cron` or `crontab`, not from other daemons.
 - Aurora skips its own log lines, so alerts are never read back in.

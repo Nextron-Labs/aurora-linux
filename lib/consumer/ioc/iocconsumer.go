@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	log "github.com/sirupsen/logrus"
 )
@@ -162,7 +163,7 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 }
 
 func (c *Consumer) emitFilenameMatch(event provider.Event, field, value string, entry filenameIOCEntry) {
-	level, levelName := scoreToLevel(entry.score)
+	level := scoreToLevel(entry.score)
 
 	fields := log.Fields{
 		"ioc_type":       "filename",
@@ -170,7 +171,8 @@ func (c *Consumer) emitFilenameMatch(event provider.Event, field, value string, 
 		"ioc_value":      sanitizeFieldForLogging(field, value),
 		"ioc_regex":      entry.rawPattern,
 		"ioc_score":      entry.score,
-		"ioc_level":      levelName,
+		"ioc_level":      string(level),
+		logging.LevelKey: level,
 		"ioc_line":       entry.line,
 		"ioc_source":     filepath.Base(strings.TrimSpace(c.cfg.FilenameIOCPath)),
 		"event_provider": event.ID().ProviderName,
@@ -184,12 +186,12 @@ func (c *Consumer) emitFilenameMatch(event provider.Event, field, value string, 
 	}
 	addEventFields(fields, event)
 
-	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields}
-	entryLog.Log(level, "IOC match")
+	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields, Time: event.Time()}
+	entryLog.Log(level.LogLevel(), "IOC match")
 }
 
 func (c *Consumer) emitC2Match(event provider.Event, field, value string, entry c2IOCEntry) {
-	level, levelName := scoreToLevel(entry.score)
+	level := scoreToLevel(entry.score)
 
 	fields := log.Fields{
 		"ioc_type":       "c2",
@@ -197,7 +199,8 @@ func (c *Consumer) emitC2Match(event provider.Event, field, value string, entry 
 		"ioc_value":      sanitizeFieldForLogging(field, value),
 		"ioc_indicator":  entry.indicator,
 		"ioc_score":      entry.score,
-		"ioc_level":      levelName,
+		"ioc_level":      string(level),
+		logging.LevelKey: level,
 		"ioc_source":     filepath.Base(strings.TrimSpace(c.cfg.C2IOCPath)),
 		"event_provider": event.ID().ProviderName,
 		"event_id":       event.ID().EventID,
@@ -207,20 +210,13 @@ func (c *Consumer) emitC2Match(event provider.Event, field, value string, entry 
 	}
 	addEventFields(fields, event)
 
-	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields}
-	entryLog.Log(level, "IOC match")
+	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields, Time: event.Time()}
+	entryLog.Log(level.LogLevel(), "IOC match")
 }
 
 func addEventFields(fields log.Fields, event provider.Event) {
 	event.ForEach(func(key, value string) {
-		safeValue := sanitizeFieldForLogging(key, value)
-		if _, exists := fields[key]; exists {
-			key = "event_" + key
-			if _, exists := fields[key]; exists {
-				return
-			}
-		}
-		fields[key] = safeValue
+		logging.AddEventField(fields, key, sanitizeFieldForLogging(key, value))
 	})
 }
 
@@ -231,39 +227,27 @@ func effectiveLogger(logger *log.Logger) *log.Logger {
 	return log.StandardLogger()
 }
 
-// scoreToLevel maps a numeric IOC score (0–100) to a log level and a
-// human-readable level name aligned with the Sigma severity scale.
+// scoreToLevel maps a numeric IOC score (0–100) to an alert level on the
+// Sigma scale, so IOC and Sigma alerts can be filtered the same way:
 //
-// The mapping mirrors how Sigma rule levels translate to log output:
-//
-//	Score 0–39   → info       → log.InfoLevel
-//	Score 40–59  → low        → log.InfoLevel
-//	Score 60–74  → medium     → log.WarnLevel
-//	Score 75–89  → high       → log.ErrorLevel
-//	Score 90–100 → critical   → log.ErrorLevel
-//
-// This keeps IOC-based alerts consistent with Sigma-based alerts so
-// that downstream consumers (SIEM, dashboards) can filter uniformly.
-func scoreToLevel(score int) (log.Level, string) {
+//	Score 90–100 → critical
+//	Score 75–89  → high
+//	Score 60–74  → medium
+//	Score 40–59  → low
+//	Score 0–39   → informational
+func scoreToLevel(score int) logging.AlertLevel {
 	switch {
 	case score >= 90:
-		return log.ErrorLevel, "critical"
+		return logging.LevelCritical
 	case score >= 75:
-		return log.ErrorLevel, "high"
+		return logging.LevelHigh
 	case score >= 60:
-		return log.WarnLevel, "medium"
+		return logging.LevelMedium
 	case score >= 40:
-		return log.InfoLevel, "low"
+		return logging.LevelLow
 	default:
-		return log.InfoLevel, "info"
+		return logging.LevelInformational
 	}
-}
-
-// logLevelForFilenameScore is kept for backwards compatibility in tests
-// that reference the old function name. New code should use scoreToLevel.
-func logLevelForFilenameScore(score int) log.Level {
-	level, _ := scoreToLevel(score)
-	return level
 }
 
 func sanitizeFieldForLogging(key, value string) string {

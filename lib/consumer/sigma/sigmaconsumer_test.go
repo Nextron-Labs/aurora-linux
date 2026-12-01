@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	sigmaengine "github.com/Nextron-Labs/aurora-linux/third_party/go-sigma-rule-engine"
 	log "github.com/sirupsen/logrus"
@@ -175,10 +176,7 @@ func TestEmitMatchDoesNotAllowReservedFieldOverride(t *testing.T) {
 	var out bytes.Buffer
 	logger := log.New()
 	logger.SetOutput(&out)
-	logger.SetFormatter(&log.JSONFormatter{
-		DisableTimestamp:  true,
-		DisableHTMLEscape: true,
-	})
+	logger.SetFormatter(&logging.JSONFormatter{}) // Aurora's: writes the alert level
 
 	consumer := New(Config{Logger: logger})
 	event := &testEvent{
@@ -186,6 +184,8 @@ func TestEmitMatchDoesNotAllowReservedFieldOverride(t *testing.T) {
 		fields: enrichment.DataFieldsMap{
 			"sigma_rule": enrichment.NewStringValue("attacker-rule"),
 			"timestamp":  enrichment.NewStringValue("attacker-ts"),
+			"level":      enrichment.NewStringValue("attacker-level"),
+			"message":    enrichment.NewStringValue("sshd line"),
 			"ApiToken":   enrichment.NewStringValue("super-secret-token"),
 			"CommandLine": enrichment.NewStringValue(
 				`curl --password hunter2 --token abc123 --url http://example.test`,
@@ -212,6 +212,23 @@ func TestEmitMatchDoesNotAllowReservedFieldOverride(t *testing.T) {
 	}
 	if got, _ := logged["event_timestamp"].(string); got != "attacker-ts" {
 		t.Fatalf("expected colliding timestamp to be namespaced, got %q", got)
+	}
+	// timestamp, level and message are written by the formatter: the event's
+	// own fields of those names must survive under event_*.
+	if got, _ := logged["timestamp"].(string); got != "2023-11-14T22:13:20Z" {
+		t.Fatalf("timestamp = %q, want the event time", got)
+	}
+	if got, _ := logged["event_level"].(string); got != "attacker-level" {
+		t.Fatalf("event_level = %q, want attacker-level", got)
+	}
+	if got, _ := logged["level"].(string); got != "medium" {
+		t.Fatalf("level = %q, want medium (rule without a level)", got)
+	}
+	if got, _ := logged["event_message"].(string); got != "sshd line" {
+		t.Fatalf("event_message = %q, want the event's message", got)
+	}
+	if got, _ := logged["message"].(string); got != "Sigma match" {
+		t.Fatalf("message = %q, want Sigma match", got)
 	}
 	if got, _ := logged["ApiToken"].(string); got != "[REDACTED]" {
 		t.Fatalf("expected sensitive field redaction, got %q", got)
@@ -253,10 +270,7 @@ detection:
 	var out bytes.Buffer
 	logger := log.New()
 	logger.SetOutput(&out)
-	logger.SetFormatter(&log.JSONFormatter{
-		DisableTimestamp:  true,
-		DisableHTMLEscape: true,
-	})
+	logger.SetFormatter(&logging.JSONFormatter{}) // Aurora's: writes the alert level
 
 	consumer := New(Config{
 		Logger:   logger,
@@ -298,8 +312,8 @@ detection:
 	if got, _ := logged["rule_level"].(string); got != "medium" {
 		t.Fatalf("rule_level = %q, want medium", got)
 	}
-	if got, _ := logged["level"].(string); got != "warning" {
-		t.Fatalf("level = %q, want warning for medium rule", got)
+	if got, _ := logged["level"].(string); got != "medium" {
+		t.Fatalf("level = %q, want medium for medium rule", got)
 	}
 	if _, exists := logged["sigma_level"]; exists {
 		t.Fatalf("sigma_level should not be present, got %#v", logged["sigma_level"])
@@ -365,28 +379,30 @@ func TestLookupRuleLevelUsesPrecomputedMap(t *testing.T) {
 	}
 }
 
-func TestSigmaRuleLevelToLogLevel(t *testing.T) {
+func TestAlertLevelForRule(t *testing.T) {
 	tests := []struct {
-		name     string
 		input    string
-		expected log.Level
+		want     logging.AlertLevel
+		logLevel log.Level
 	}{
-		{name: "informational", input: "informational", expected: log.InfoLevel},
-		{name: "info", input: "info", expected: log.InfoLevel},
-		{name: "low", input: "low", expected: log.InfoLevel},
-		{name: "medium", input: "medium", expected: log.WarnLevel},
-		{name: "high", input: "high", expected: log.ErrorLevel},
-		{name: "critical", input: "critical", expected: log.ErrorLevel},
-		{name: "unknown", input: "unknown", expected: log.WarnLevel},
+		{input: "informational", want: logging.LevelInformational, logLevel: log.InfoLevel},
+		{input: "info", want: logging.LevelInformational, logLevel: log.InfoLevel},
+		{input: "low", want: logging.LevelLow, logLevel: log.InfoLevel},
+		{input: "Medium", want: logging.LevelMedium, logLevel: log.WarnLevel},
+		{input: "high", want: logging.LevelHigh, logLevel: log.ErrorLevel},
+		{input: "critical", want: logging.LevelCritical, logLevel: log.ErrorLevel},
+		{input: "unknown", want: logging.LevelMedium, logLevel: log.WarnLevel},
+		{input: "", want: logging.LevelMedium, logLevel: log.WarnLevel},
 	}
 
 	for _, tc := range tests {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			if got := sigmaRuleLevelToLogLevel(tc.input); got != tc.expected {
-				t.Fatalf("sigmaRuleLevelToLogLevel(%q) = %v, want %v", tc.input, got, tc.expected)
-			}
-		})
+		got := alertLevelForRule(tc.input)
+		if got != tc.want {
+			t.Fatalf("alertLevelForRule(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+		if got.LogLevel() != tc.logLevel {
+			t.Fatalf("alertLevelForRule(%q).LogLevel() = %v, want %v", tc.input, got.LogLevel(), tc.logLevel)
+		}
 	}
 }
 
