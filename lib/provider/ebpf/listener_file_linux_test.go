@@ -168,21 +168,68 @@ func TestLiveFileCreate(t *testing.T) {
 				t.Errorf("event lacks Image/ProcessId: %v", ev)
 			}
 
-			// O_CREAT on a file that exists is not a creation.
-			fd, err := unix.Open(created, unix.O_CREAT|unix.O_WRONLY|unix.O_TRUNC, 0o600)
-			if err != nil {
-				t.Fatal(err)
+			// As Sysmon's FileCreate: one event per open that creates a
+			// file or truncates an existing regular file opened for
+			// writing; none for appends, plain writes, reads, devices and
+			// truncate(2).
+			sh := func(cmd string) func() {
+				return func() {
+					if out, err := exec.Command("sh", "-c", cmd).CombinedOutput(); err != nil {
+						t.Fatalf("sh -c %q: %v %s", cmd, err, out)
+					}
+				}
 			}
-			unix.Close(fd)
-			c.forget(created)
-			noEvent(created)
+			open := func(name string, flags int) func() {
+				return func() {
+					fd, err := unix.Open(name, flags, 0o600)
+					if err != nil {
+						t.Fatalf("open %s: %v", name, err)
+					}
+					unix.Close(fd)
+				}
+			}
+			existing := p("existing.txt")
+			touch(t, existing)
+			c.wait(t, existing)
+			steps := []struct {
+				desc   string
+				run    func()
+				target string
+				want   int
+			}{
+				{"echo x > existing-regular-file", sh("echo x > " + existing), existing, 1},
+				{"echo x > new-file", sh("echo x > " + p("new-sh.txt")), p("new-sh.txt"), 1},
+				{"echo x > /dev/null", sh("echo x > /dev/null"), "/dev/null", 0},
+				{"echo x >> existing-file", sh("echo x >> " + existing), existing, 0},
+				{"cat existing-file", sh("cat " + existing), existing, 0},
+				{"O_CREAT|O_TRUNC, new file", open(p("new-trunc.txt"), unix.O_CREAT|unix.O_WRONLY|unix.O_TRUNC), p("new-trunc.txt"), 1},
+				{"O_RDWR|O_TRUNC, existing file", open(existing, unix.O_RDWR|unix.O_TRUNC), existing, 1},
+				{"O_WRONLY|O_CREAT|O_APPEND, existing file", open(existing, unix.O_WRONLY|unix.O_CREAT|unix.O_APPEND), existing, 0},
+				{"O_WRONLY, existing file", open(existing, unix.O_WRONLY), existing, 0},
+				{"O_RDONLY|O_TRUNC, existing file", open(existing, unix.O_RDONLY|unix.O_TRUNC), existing, 0},
+				{"truncate(2)", func() {
+					if err := unix.Truncate(existing, 0); err != nil {
+						t.Fatal(err)
+					}
+				}, existing, 0},
+			}
+			for _, s := range steps {
+				c.forget(s.target)
+				s.run()
+				flush()
+				got := c.count(s.target)
+				t.Logf("%-42s %d event(s)", s.desc+":", got)
+				if got != s.want {
+					t.Errorf("%s: %d events for %s, want %d", s.desc, got, s.target, s.want)
+				}
+			}
 
 			// Relative to a directory fd.
 			dfd, err := unix.Open(dir, unix.O_DIRECTORY|unix.O_RDONLY, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			fd, err = unix.Openat(dfd, "rel.txt", unix.O_CREAT|unix.O_WRONLY, 0o600)
+			fd, err := unix.Openat(dfd, "rel.txt", unix.O_CREAT|unix.O_WRONLY, 0o600)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -272,8 +319,9 @@ func TestLiveFileCreate(t *testing.T) {
 	}
 }
 
-// TestLiveFileCreateOverhead reports the cost the monitor adds to an open
-// of an existing file (the hot path: no creation). Same opt-in as above.
+// TestLiveFileCreateOverhead reports the cost the monitor adds to opens of
+// an existing file that are not reported (the hot path): reads, and the
+// O_WRONLY|O_CREAT|O_APPEND opens of loggers. Same opt-in as above.
 func TestLiveFileCreateOverhead(t *testing.T) {
 	if os.Getenv("AURORA_LIVE_FILE_TEST") != "1" {
 		t.Skip("set AURORA_LIVE_FILE_TEST=1 (root) to run")
@@ -281,10 +329,10 @@ func TestLiveFileCreateOverhead(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "existing")
 	touch(t, f)
 	const n = 200000
-	measure := func() time.Duration {
+	measure := func(flags int) time.Duration {
 		start := time.Now()
 		for i := 0; i < n; i++ {
-			fd, err := unix.Open(f, unix.O_RDONLY, 0)
+			fd, err := unix.Open(f, flags, 0o600)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -292,24 +340,20 @@ func TestLiveFileCreateOverhead(t *testing.T) {
 		}
 		return time.Since(start) / n
 	}
-	measure() // warm up
-	base := measure()
+	kinds := []struct {
+		name  string
+		flags int
+	}{{"O_RDONLY", unix.O_RDONLY}, {"O_WRONLY|O_CREAT|O_APPEND", unix.O_WRONLY | unix.O_CREAT | unix.O_APPEND}}
+	base := map[string]time.Duration{}
+	for _, k := range kinds {
+		measure(k.flags) // warm up
+		base[k.name] = measure(k.flags)
+	}
 	for _, hook := range []bool{false, true} { // tracepoints first: the hook may skip
 		l := newFileTestListener(t, hook)
-		got := measure()
-		t.Logf("open+close: %v without monitor, %v with %s (O_RDONLY)", base, got, l.fileMode())
-		f2 := func() time.Duration {
-			start := time.Now()
-			for i := 0; i < n; i++ {
-				fd, err := unix.Open(f, unix.O_CREAT|unix.O_WRONLY, 0o600)
-				if err != nil {
-					t.Fatal(err)
-				}
-				unix.Close(fd)
-			}
-			return time.Since(start) / n
+		for _, k := range kinds {
+			t.Logf("open+close %s: %v without monitor, %v with %s", k.name, base[k.name], measure(k.flags), l.fileMode())
 		}
-		t.Logf("open+close with O_CREAT of the existing file: %v with %s", f2(), l.fileMode())
 		l.Close()
 	}
 }
@@ -391,6 +435,18 @@ func (c *fileCollector) find(target string) provider.Event {
 }
 
 func (c *fileCollector) seen(target string) bool { return c.find(target) != nil }
+
+func (c *fileCollector) count(target string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, e := range c.events {
+		if e.Value("TargetFilename").String == target {
+			n++
+		}
+	}
+	return n
+}
 
 // forget drops the events seen so far for target.
 func (c *fileCollector) forget(target string) {

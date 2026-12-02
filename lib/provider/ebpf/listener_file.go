@@ -10,11 +10,13 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// File creation (Event ID 11). Preferred: file_hooks.c, fentry on
-// security_file_open, which sees every open whatever the syscall (open,
-// openat, openat2, creat, 32-bit callers, io_uring), reports only files the
-// open really created (FMODE_CREATED) and resolves the path in the kernel.
-// Fallback: file_monitor.c on the open syscall tracepoints.
+// File creation (Event ID 11): like Sysmon's FileCreate, an open that
+// created a file (FMODE_CREATED) or overwrote an existing regular file
+// (O_TRUNC, opened for writing). Appends, other write opens and
+// truncate(2)/ftruncate(2) are not events. Preferred: file_hooks.c, fentry
+// on security_file_open, which sees every open whatever the syscall (open,
+// openat, openat2, creat, 32-bit callers, io_uring) and resolves the path in
+// the kernel. Fallback: file_monitor.c on the open syscall tracepoints.
 
 // file_event.flags (FILE_F_* in bpf/file_event.h).
 const (

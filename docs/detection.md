@@ -36,11 +36,22 @@ Aurora captures the command line in the kernel when a process starts, so short-l
 
 ### File creation
 
-A file creation event (Event ID 11) is reported when an open creates a file that did not exist before. Opening an existing file with `O_CREAT`, for example `echo x > existing-file`, is not a creation and is not reported, even when it truncates the file. The auditd-style `PATH` records report writes to the watched files (see [How file watches work](#how-file-watches-work)).
+Like Sysmon's FileCreate, a file creation event (Event ID 11) is reported when an open creates a file or overwrites an existing one:
 
-Aurora takes these events from the kernel's `security_file_open` hook, which every open passes, whatever the system call: `open` (musl libc on x86-64, so Alpine containers and musl busybox), `openat`, `openat2`, `creat` (glibc on x86-64), 32-bit programs and io_uring. The kernel marks the file when the open created it, and Aurora builds `TargetFilename` in the kernel from the file itself, so it is the absolute path without symlinks, even when the process used a relative name and exited right away. A file created in a container is reported with the path the container sees, for example `/etc/cron.d/job`.
+| Example | Event |
+|---|---|
+| `echo x > new-file` | yes, once |
+| `echo x > existing-file` (opened for writing with `O_TRUNC`) | yes, once |
+| `echo x >> existing-file` (append), other writes to an existing file | no |
+| `echo x > /dev/null` (`O_TRUNC` on a device or FIFO) | no |
+| `cat existing-file`, any read | no |
+| `truncate -s 0 file`, `truncate(2)`, `ftruncate(2)` | no |
 
-Where the kernel cannot attach that hook (see [Kernel support](#kernel-support)), Aurora traces the `open`, `openat`, `creat` and `openat2` system calls instead (arm64 only has `openat` and `openat2`). It still reports only files that were created, but misses 32-bit programs and io_uring, and builds `TargetFilename` from the name the process passed: a relative name is resolved against the process's working directory in `/proc`, which is gone if the process has already exited.
+An overwrite is reported when the file is opened, just before the kernel truncates it. In rare cases the truncation then fails (for example a security module refuses it); the event is still reported. Opening an existing file with `O_TRUNC` but without write access (`O_RDONLY|O_TRUNC`) is not reported. The event does not say whether the file was created or overwritten. The auditd-style `PATH` records report every write to the watched files (see [How file watches work](#how-file-watches-work)).
+
+Aurora takes these events from the kernel's `security_file_open` hook, which every open passes, whatever the system call: `open` (musl libc on x86-64, so Alpine containers and musl busybox), `openat`, `openat2`, `creat` (glibc on x86-64), 32-bit programs and io_uring. The kernel marks the file when the open created it, and Aurora builds `TargetFilename` in the kernel from the file itself, so it is the absolute path without symlinks, even when the process used a relative name and exited right away. A file created or overwritten in a container is reported once, with the path the container sees, for example `/etc/cron.d/job`. On a FUSE file system that uses passthrough (kernel 6.9 and later), an overwrite may in addition be reported under the path of the underlying file.
+
+Where the kernel cannot attach that hook (see [Kernel support](#kernel-support)), Aurora traces the `open`, `openat`, `creat` and `openat2` system calls instead (arm64 only has `openat` and `openat2`). It reports the same creations and overwrites, but misses 32-bit programs and io_uring, and builds `TargetFilename` from the name the process passed: a relative name is resolved against the process's working directory in `/proc`, which is gone if the process has already exited.
 
 Not reported in either mode: files created without an open, by `mknod` with `S_IFREG`, and `O_TMPFILE` files given a name with `linkat`. Renames and hard links are not creations.
 

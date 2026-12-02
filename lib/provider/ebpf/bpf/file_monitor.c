@@ -3,11 +3,15 @@
 // tracepoints: the fallback for kernels where file_hooks.c cannot attach to
 // security_file_open (e.g. arm64 before 6.0, which has no BPF trampoline).
 //
-// sys_enter_{openat,open,creat,openat2} remember the name pointer, flags and
-// directory fd of opens that may create a file (O_CREAT). sys_exit_* looks
-// the returned fd up in the task's file table and emits the event only if
-// this open created the file (FMODE_CREATED), then reads the name from user
-// memory. Userland resolves relative names against the cwd or dfd
+// Same events as file_hooks.c: opens that created a file or overwrote an
+// existing regular file (see file_event.h). sys_enter_{openat,open,creat,
+// openat2} remember the name pointer, flags and directory fd of opens that
+// may do either: O_CREAT, or O_TRUNC for writing. sys_exit_* looks the
+// returned fd up in the task's file table and emits the event only if the
+// file was created (FMODE_CREATED), or is a regular file opened for writing
+// with O_TRUNC ("> /dev/null" is dropped here), then reads the name from
+// user memory. If the file table cannot be read, the event is sent with
+// FILE_F_UNVERIFIED. Userland resolves relative names against the cwd or dfd
 // (procfs.go resolveFilename).
 //
 // Not seen here: 32-bit (compat) callers, which the syscall tracepoints skip,
@@ -22,12 +26,9 @@
 #include <bpf/bpf_core_read.h>
 #include "file_event.h"
 
-#define O_WRONLY  01
-#define O_CREAT   0100
-#define O_TRUNC   01000
 #define AT_FDCWD  -100
 
-// In-flight opens that may create a file, keyed by pid_tgid.
+// In-flight opens that may create or overwrite a file, keyed by pid_tgid.
 struct open_args {
 	__u64 filename; // user pointer, read on success only
 	__s32 dfd;
@@ -54,21 +55,24 @@ static __always_inline int record_open(__s32 dfd, __u64 filename, __u32 flags)
 		.flags = flags,
 	};
 	if (bpf_map_update_elem(&open_args, &id, &a, BPF_ANY) != 0)
-		file_count_lost(); // table full: this creation would go unreported
+		file_count_lost(); // table full: this event would go unreported
 	return 0;
 }
 
 static __always_inline int enter_open(__s32 dfd, __u64 filename, __u32 flags)
 {
-	// Cheap test first: this runs for every open on the host.
-	if (!(flags & O_CREAT))
+	// Cheap tests first: this runs for every open on the host.
+	if (!(flags & (O_CREAT | O_TRUNC)))
 		return 0;
+	if (!(flags & O_CREAT) && (flags & O_ACCMODE) == O_RDONLY)
+		return 0; // O_RDONLY|O_TRUNC: not an overwrite (no write access)
 	return record_open(dfd, filename, flags);
 }
 
-// fd_created reports whether the file behind the fd an open just returned
-// was created by that open: 1 yes, 0 no (it already existed), -1 unknown.
-static __always_inline int fd_created(long fd)
+// open_reported decides, from the file behind the fd an open just returned,
+// whether that open created the file or overwrote an existing regular file:
+// 1 yes, 0 no, -1 unknown (the file table could not be read).
+static __always_inline int open_reported(long fd, __u32 open_flags)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	struct fdtable *fdt = BPF_CORE_READ(task, files, fdt);
@@ -83,7 +87,15 @@ static __always_inline int fd_created(long fd)
 	unsigned int mode = 0;
 	if (bpf_core_read(&mode, sizeof(mode), &f->f_mode) != 0)
 		return -1;
-	return (mode & FMODE_CREATED) ? 1 : 0;
+	if (mode & FMODE_CREATED)
+		return 1;
+	if (!(open_flags & O_TRUNC) || !(mode & FMODE_WRITE))
+		return 0; // existing file, not overwritten (e.g. O_APPEND)
+	struct inode *inode = BPF_CORE_READ(f, f_inode);
+	__u16 imode = 0;
+	if (!inode || bpf_core_read(&imode, sizeof(imode), &inode->i_mode) != 0)
+		return -1;
+	return (imode & S_IFMT) == S_IFREG; // not "> /dev/null"
 }
 
 static __always_inline int exit_open(long ret)
@@ -100,10 +112,10 @@ static __always_inline int exit_open(long ret)
 	if (ret < 0)
 		return 0;
 	__u32 flags = 0;
-	int created = fd_created(ret);
-	if (created == 0)
+	int reported = open_reported(ret, a.flags);
+	if (reported == 0)
 		return 0;
-	if (created < 0)
+	if (reported < 0)
 		flags |= FILE_F_UNVERIFIED;
 
 	__u32 zero = 0;
@@ -173,7 +185,7 @@ int trace_enter_openat2(struct trace_event_raw_sys_enter *ctx)
 	__u64 flags = 0;
 	if (bpf_probe_read_user(&flags, sizeof(flags), (const void *)ctx->args[2]) != 0)
 		// Not readable without faulting: whether it creates is decided on
-		// exit (FMODE_CREATED) alone.
+		// exit (FMODE_CREATED) alone; an overwrite cannot be told.
 		return record_open((__s32)ctx->args[0], ctx->args[1], 0);
 	return enter_open((__s32)ctx->args[0], ctx->args[1], (__u32)flags);
 }

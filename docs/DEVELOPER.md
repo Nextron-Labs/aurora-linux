@@ -273,12 +273,22 @@ Internal: `ProcessId`, `ParentProcessId`, `CommandLineTruncated`.
 
 Internal: `User`, `ProcessId`, `FileFlags` (the open's `O_*` flags).
 
-**Filtering**: only opens that created the file (`FMODE_CREATED` in
-`file->f_mode`). The hook tests that bit first, on every open on the host,
-and does the self check and path walk only for creations. The tracepoints
-remember name pointer, flags and dfd of `O_CREAT` opens at entry (flag test
-before the `self_pids` lookup) and, on success, look the returned fd up in
-the task's file table for `FMODE_CREATED` before reading the name.
+**Filtering** (Sysmon FileCreate semantics): opens that created the file
+(`FMODE_CREATED` in `file->f_mode`) or overwrote an existing regular file
+(`FMODE_WRITE`, `O_TRUNC` in `f_flags`, `S_IFREG` inode). Appends, other
+write opens, `O_RDONLY|O_TRUNC`, `truncate(2)`/`ftruncate(2)` and
+`> /dev/null` are not events. The hook runs on every open on the host:
+`f_mode & (FMODE_CREATED|FMODE_WRITE)` sends read-only opens away after one
+load; write opens of existing files need `O_TRUNC` (second load) and a
+regular inode before the self check and path walk. `O_TRUNC` is still in
+`f_flags` at `security_file_open` (`do_dentry_open` clears it after
+`->open()`), and the truncation happens later in `do_open`, so an overwrite
+is reported even if the truncation then fails. The tracepoints remember name
+pointer, flags and dfd at entry for `O_CREAT`, or `O_TRUNC` with write
+access (flag tests before the `self_pids` lookup) and, on success, look the
+returned fd up in the task's file table for the same conditions before
+reading the name; if the table cannot be read the event is sent with
+`FILE_F_UNVERIFIED`.
 `listener_file.go` loads the hook through `loadHookCollection` (default,
 then legacy build; target pruned if the kernel lacks `security_file_open`)
 and falls back to the tracepoints if it does not load or attach. Tracepoints
@@ -453,9 +463,11 @@ Every package has tests. Notable ones:
 - `AURORA_BENCH_RULES` points the auditd benchmark in the same file at a rule
   folder.
 - `TestLiveFileCreate` loads the file-creation hook (default and legacy
-  build) and the tracepoint fallback and creates files through `openat`,
-  `openat2`, `open`/`creat` (x86-64), a dfd, io_uring and a short-lived
-  child; `TestLiveFileCreateOverhead` logs the cost per open:
+  build) and the tracepoint fallback, checks which opens give an event
+  (`> new`, `> existing` once; `>>`, `> /dev/null`, reads, plain writes,
+  `O_RDONLY|O_TRUNC`, `truncate(2)` none) and creates files through
+  `openat`, `openat2`, `open`/`creat` (x86-64), a dfd, io_uring and a
+  short-lived child; `TestLiveFileCreateOverhead` logs the cost per open:
   `AURORA_LIVE_FILE_TEST=1 go test ./lib/provider/ebpf -run TestLiveFileCreate -v`
   as root.
 - `TestLiveTamper` loads the real BPF programs:

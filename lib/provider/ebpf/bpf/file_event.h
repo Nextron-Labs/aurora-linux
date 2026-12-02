@@ -4,6 +4,12 @@
 // syscall tracepoints, fallback). Userland loads one of the two objects, so
 // both MUST define the same record: bpfFileEvent/decodeFileEvent in
 // listener.go/decode.go mirror it (TestFileEventLayoutMatchesBTF checks).
+//
+// Like Sysmon's FileCreate, an event means an open created a file or
+// overwrote an existing one: created it (FMODE_CREATED), or truncated an
+// existing regular file it opened for writing (O_TRUNC). Appends, plain
+// write opens, truncate(2)/ftruncate(2) and truncating opens of devices
+// ("> /dev/null") are not events.
 
 #ifndef AURORA_FILE_EVENT_H
 #define AURORA_FILE_EVENT_H
@@ -12,15 +18,25 @@
 
 #define FILE_PATH 512 // power of two (ap_resolve masks with it)
 
-// Kernel f_mode bit set by lookup_open/atomic_open when this open created
-// the file (include/linux/fs.h, unchanged since 4.19).
+// Kernel f_mode bits (include/linux/fs.h; the same values from 4.19 to
+// 6.18). FMODE_CREATED is set by lookup_open/atomic_open when this open
+// created the file.
+#define FMODE_WRITE   0x2
 #define FMODE_CREATED 0x100000
+
+#define O_ACCMODE 03
+#define O_RDONLY  00
+#define O_WRONLY  01
+#define O_CREAT   0100
+#define O_TRUNC   01000
+#define S_IFMT    0170000
+#define S_IFREG   0100000
 
 // file_event.flags; MUST match fileFlag* in listener_file.go.
 #define FILE_F_KERNEL_PATH 1 // filename is the absolute path resolved in-kernel
 #define FILE_F_PARTIAL     2 // ... but the walk stopped before the root (legacy kernels)
-// Tracepoints: the returned fd could not be checked for FMODE_CREATED, so
-// the event is sent anyway (informational; userland treats it alike).
+// Tracepoints: the returned fd could not be checked, so the event is sent
+// anyway (informational; userland treats it alike).
 #define FILE_F_UNVERIFIED  4
 
 struct file_event {
