@@ -48,20 +48,20 @@ func newFakeReleases(t *testing.T) (*fakeReleases, *httptest.Server) {
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		switch {
-		case r.URL.Path == "/repos/SigmaHQ/sigma/releases/latest":
+		switch r.URL.Path {
+		case "/repos/SigmaHQ/sigma/releases/latest":
 			_ = json.NewEncoder(w).Encode(githubRelease{
 				TagName:    f.sigmaTag,
 				TarballURL: srv.URL + "/sigma/" + f.sigmaTag + ".tar.gz",
 			})
-		case r.URL.Path == "/sigma/"+f.sigmaTag+".tar.gz":
+		case "/sigma/" + f.sigmaTag + ".tar.gz":
 			f.sigmaDownloads.Add(1)
 			files := map[string]string{}
 			for name, content := range f.sigmaFiles {
 				files["SigmaHQ-sigma-abc123/"+name] = content
 			}
 			_, _ = w.Write(tarGzBytes(t, files))
-		case r.URL.Path == "/repos/Nextron-Labs/aurora-linux/releases/latest":
+		case "/repos/Nextron-Labs/aurora-linux/releases/latest":
 			_ = json.NewEncoder(w).Encode(githubRelease{
 				TagName: f.auroraTag,
 				Assets: []githubReleaseAsset{{
@@ -69,7 +69,7 @@ func newFakeReleases(t *testing.T) (*fakeReleases, *httptest.Server) {
 					BrowserDownloadURL: srv.URL + "/aurora/" + f.auroraTag,
 				}},
 			})
-		case r.URL.Path == "/aurora/"+f.auroraTag:
+		case "/aurora/" + f.auroraTag:
 			f.auroraDownloads.Add(1)
 			_, _ = w.Write(tarGzBytes(t, map[string]string{"aurora-linux/aurora": f.auroraBinary}))
 		default:
