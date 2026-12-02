@@ -134,7 +134,9 @@ Network events get a DestinationHostname from the DNS responses Aurora sees. It 
 
 Limits:
 
-- It needs `CAP_NET_RAW` (root has it). Without it Aurora logs a warning at startup and DestinationHostname stays empty.
+- It needs `CAP_NET_RAW` (root has it). Without it Aurora logs a warning at startup and DestinationHostname stays empty. If only the IPv4 or only the IPv6 packet socket can be opened, Aurora logs a warning and reads only the responses sent over that one.
+- If reading a packet socket fails, Aurora logs a warning and retries, waiting up to 10 seconds between attempts, until it works again.
+- Responses with a name that breaks the DNS limits are ignored: a name longer than 255 bytes on the wire (253 characters), or a compression pointer that does not point back to an earlier name. Parsing such a response costs no more than parsing a normal one.
 - DNS over TCP, DNS over TLS and DNS over HTTPS are not seen, nor DNS in containers with their own network namespace.
 - An address shared by many names, such as a CDN's, carries the name that resolved to it last.
 - The statistics line counts the DNS responses read (`dns_responses`) and the addresses learned (`dns_addresses`).
