@@ -540,6 +540,13 @@ collect them, and a debug line each. `--strict-rules` fails startup on rules
 that could not be loaded or are excluded by field, not on those excluded by
 logsource (`ExcludedRule.NotApplicable`).
 
+One rule file never stops the load. A rule that does not parse, a `*yml` file
+that cannot be read and a subdirectory that cannot be listed are entries in
+`Ruleset.Skipped`, and `NewRuleset` turns a panic while parsing one rule into
+such an entry (the condition lexer, which runs in its own goroutine, sends its
+panic to the parser as an error). Only a `--rules` directory that cannot be
+read fails startup.
+
 `--dry-run` stops `Agent.Run` after the Sigma and IOC consumers loaded, before
 tracefs, eBPF, DNS and the other providers, and opens no outputs, so it runs
 without root. `finishDryRun` fails on `SigmaConsumer.FailedRules` and

@@ -56,7 +56,7 @@ All 244 rules load. Two of them can never match:
 
 Without the syslog input, Aurora also excludes the 11 log-service rules, so 233 rules are active.
 
-At startup Aurora logs how many rules loaded, failed or were excluded, with one warning for each rule that could not be loaded or can never match, naming its file, title and the reason (for example `missing condition identifier x`). A rule can never match when it needs a field no enabled source emits (for example `Hashes` or `OriginalFileName` in a process rule); the warning names the fields. A field that only appears inside a negated filter never excludes a rule.
+At startup Aurora logs how many rules loaded, failed or were excluded, with one warning for each rule that could not be loaded or can never match, naming its file, title and the reason (for example `missing condition identifier x` or `detection identifier selection is empty`). A rule file that can't be read, such as a dangling symlink, and a subfolder that can't be listed are reported the same way; only a `--rules` folder that can't be read stops the startup. A rule can never match when it needs a field no enabled source emits (for example `Hashes` or `OriginalFileName` in a process rule); the warning names the fields. A field that only appears inside a negated filter never excludes a rule.
 
 Rules for a log source this host doesn't collect, such as the sshd or cron rules without `--syslog-journal` or `--syslog-log`, are not active either. That is expected, so Aurora reports them in one notice that names the services and the flag that collects them; `--verbose` lists each rule. With `--strict-rules`, a rule that could not be loaded or can never match stops the startup; rules for an uncollected log source don't.
 
