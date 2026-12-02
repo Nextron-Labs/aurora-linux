@@ -60,7 +60,7 @@ aurora-linux/
 │   │   ├── ebpf/                eBPF provider (the main telemetry source)
 │   │   │   ├── bpf/             BPF C programs (compiled with bpf2go, see generate.go)
 │   │   │   │   ├── exec_monitor.c, exec_exe.c      process creation (+ argv, exe path)
-│   │   │   │   ├── file_monitor.c                  file creation (openat with O_CREAT)
+│   │   │   │   ├── file_hooks.c, file_monitor.c    file creation (security_file_open; fallback: open syscall tracepoints)
 │   │   │   │   ├── net_monitor.c                   TCP state changes
 │   │   │   │   ├── bpf_monitor.c                   bpf() syscall
 │   │   │   │   ├── audit_hooks.c, syscall_hooks.c  auditd records from LSM hooks / syscall entries
@@ -71,6 +71,7 @@ aurora-linux/
 │   │   │   ├── bpf_stubs.go     Non-Linux stubs (build tag: !linux)
 │   │   │   ├── listener.go      Listener: load, attach, read ring buffers (Sysmon-style events)
 │   │   │   ├── listener_audit.go  Security-hook and audit-tracepoint loading, hook coverage
+│   │   │   ├── listener_file.go   File-creation monitor loading (hook or tracepoint fallback)
 │   │   │   ├── audit*.go        auditd record synthesis and the built-in watch list
 │   │   │   ├── tamper*.go       anti-tamper sensors, canary, BPF inventory scan
 │   │   │   ├── fieldmap.go      Builds DataFieldsMap for each Sysmon-style event type
@@ -118,8 +119,8 @@ KERNEL SPACE                                 USER SPACE
 
 ┌─────────────────────────────┐
 │ tracepoints: sched_process_ │──┐
-│ exec, openat, inet_sock_    │  │
-│ set_state, bpf              │  │  ┌──────────┐   ┌─────────────┐   ┌─────────────┐
+│ exec, inet_sock_set_state,  │  │
+│ bpf (fallback: open*)       │  │  ┌──────────┐   ┌─────────────┐   ┌─────────────┐
 ├─────────────────────────────┤  ├─▶│ Listener │──▶│ Distributor │──▶│ Sigma + IOC │──▶ alerts (stdout,
 │ fentry: LSM security hooks, │  │  │ (ring    │   │ (enrich +   │   │ consumers   │    file, TCP/UDP)
 │ per-ABI syscall entries     │──┘  │ buffers) │   │  correlate) │   │             │
@@ -226,7 +227,7 @@ Methods: `Value(key)`, `ForEach(fn)`, `AddField(key, value)`, `RenameField(old, 
 |---|---|---|---|
 | 1 | `LinuxEBPF:ProcessExec` | `tracepoint/sched/sched_process_exec` | category `process_creation` |
 | 3 | `LinuxEBPF:NetConnect` | `tracepoint/sock/inet_sock_set_state` | category `network_connection` |
-| 11 | `LinuxEBPF:FileCreate` | `tracepoint/syscalls/sys_{enter,exit}_openat` | category `file_event` |
+| 11 | `LinuxEBPF:FileCreate` | `fentry/security_file_open`; fallback `tracepoint/syscalls/sys_{enter,exit}_{openat,open,creat,openat2}` | category `file_event` |
 | 100 | `LinuxEBPF:BpfEvent` | `tracepoint/syscalls/sys_{enter,exit}_bpf` | none (only rules without a category see it) |
 | 200 | `LinuxEBPF:Audit` | LSM security hooks, per-ABI syscall entries, exec, syscall tracepoints (fallback) | service `auditd` |
 | 0 | `LinuxAudit:Auditd` | auditd log file (`lib/provider/audit`) | service `auditd` |
@@ -260,18 +261,31 @@ Internal: `ProcessId`, `ParentProcessId`, `CommandLineTruncated`.
 
 ### Event ID 11: file_event
 
-**BPF hooks**: `tracepoint/syscalls/sys_enter_openat` + `sys_exit_openat` (paired)
-**Ring buffer**: `file_events` (4 MB)
+**BPF hooks**: `fentry/security_file_open` (`file_hooks.c`, built default and
+`-DAURORA_LEGACY` like `audit_hooks.c`); fallback
+`tracepoint/syscalls/sys_{enter,exit}_{openat,open,creat,openat2}` (`file_monitor.c`)
+**Ring buffer**: `file_events` (4 MB); record layout in `bpf/file_event.h`
 
 | Sigma Field       | Source                                            | DataFieldsMap Key   |
 |--------------------|--------------------------------------------------|---------------------|
-| `TargetFilename`   | BPF filename + dfd, resolved to absolute path    | `"TargetFilename"`  |
+| `TargetFilename`   | Hook: path built in-kernel from `file->f_path` (`aurora_path.h`). Tracepoints: user filename + dfd, resolved via `/proc` | `"TargetFilename"`  |
 | `Image`            | `/proc/PID/exe` or correlator cache              | `"Image"`           |
 
-Internal: `User`, `ProcessId`, `FileFlags`.
+Internal: `User`, `ProcessId`, `FileFlags` (the open's `O_*` flags).
 
-**Filtering**: BPF-side checks the `O_CREAT` flag. Only successful opens
-(ret >= 0) are emitted. `open`, `creat` and `openat2` are not traced.
+**Filtering**: only opens that created the file (`FMODE_CREATED` in
+`file->f_mode`). The hook tests that bit first, on every open on the host,
+and does the self check and path walk only for creations. The tracepoints
+remember name pointer, flags and dfd of `O_CREAT` opens at entry (flag test
+before the `self_pids` lookup) and, on success, look the returned fd up in
+the task's file table for `FMODE_CREATED` before reading the name.
+`listener_file.go` loads the hook through `loadHookCollection` (default,
+then legacy build; target pruned if the kernel lacks `security_file_open`)
+and falls back to the tracepoints if it does not load or attach. Tracepoints
+are attached per syscall, exit before enter; missing ones (`open`, `creat` on
+arm64) are skipped. Ring full, in-flight table full and unreadable names
+count in `file_lost_events`. A partial legacy path (`FILE_F_PARTIAL`) is
+reported as `...` + the walked components.
 
 ### Event ID 3: network_connection
 
@@ -420,6 +434,7 @@ Every package has tests. Notable ones:
 | `lib/provider/ebpf/audit_rules_test.go` | Synthetic activity through the real SigmaHQ `linux/auditd` rules; every loadable rule must fire (see below) |
 | `lib/provider/ebpf/audit_hooks_test.go`, `listener_audit_test.go` | Security-hook record decoding, watch expansion, mountinfo parsing, per-hook fallback selection |
 | `lib/provider/ebpf/tamper_test.go`, `canary_backlog_test.go` | Tamper alert classification and dedup, BPF helper inventory, canary and pipeline-lag logic, unclean-exit detection |
+| `lib/provider/ebpf/listener_file_test.go`, `listener_file_linux_test.go` | File event decoding against the compiled objects' BTF, path selection, loader/program names |
 | `lib/provider/ebpf/fieldmap_test.go`, `event_test.go`, `procfs_test.go`, `usercache_test.go` | Field mapping, /proc helpers, user cache |
 | `lib/consumer/sigma/*_test.go` | Rule loading and exclusion, case-insensitive matching, match evidence, throttling, redaction |
 | `lib/consumer/ioc/*_test.go` | IOC parsing, filename index, matching, bundled IOC files |
@@ -437,6 +452,12 @@ Every package has tests. Notable ones:
   when new rules appear upstream.
 - `AURORA_BENCH_RULES` points the auditd benchmark in the same file at a rule
   folder.
+- `TestLiveFileCreate` loads the file-creation hook (default and legacy
+  build) and the tracepoint fallback and creates files through `openat`,
+  `openat2`, `open`/`creat` (x86-64), a dfd, io_uring and a short-lived
+  child; `TestLiveFileCreateOverhead` logs the cost per open:
+  `AURORA_LIVE_FILE_TEST=1 go test ./lib/provider/ebpf -run TestLiveFileCreate -v`
+  as root.
 - `TestLiveTamper` loads the real BPF programs:
   `AURORA_LIVE_TAMPER_TEST=1 go test ./lib/provider/ebpf -run TestLiveTamper -v`
   as root (see "Anti-tamper" in section 9).
