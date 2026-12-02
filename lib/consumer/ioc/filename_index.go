@@ -27,7 +27,7 @@ type filenameIndex struct {
 	// quarter full) from the first 3 bytes of a literal to the literals
 	// that start with them.
 	slots []trigramSlot
-	shift uint32           // 32 - log2(len(slots))
+	shift uint32           // 32 minus log2 of the slot count
 	lits  []indexedLiteral // grouped by trigram
 	// always is a bitmap of the entries without a usable literal
 	// (alternations with short branches, ...): they are always evaluated.
@@ -143,7 +143,7 @@ func (idx *filenameIndex) candidates(value string, s *indexScratch) []int {
 	if len(text) >= minIndexedLiteral {
 		k := uint32(text[0])<<8 | uint32(text[1])<<16
 		for p := 0; p+minIndexedLiteral <= len(text); p++ {
-			k = k>>8 | uint32(text[p+2])<<16 // trigramKey(text[p], text[p+1], text[p+2])
+			k = k>>8 | uint32(text[p+2])<<16 // the key of the trigram at p
 			h := idx.slot(k)
 			for idx.slots[h].key != k {
 				if idx.slots[h].key == emptySlot {
