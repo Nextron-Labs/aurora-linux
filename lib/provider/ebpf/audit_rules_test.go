@@ -381,6 +381,54 @@ func TestStoppedUnits(t *testing.T) {
 	}
 }
 
+// auditd writes a rule's key on the SYSCALL record only, not on the EXECVE,
+// PATH or userspace records of the same event.
+func TestExecKeyOnlyOnSyscallRecord(t *testing.T) {
+	events := auditRecordsForExec(execProc("/usr/bin/curl", "curl", 0), "/usr/bin/curl", []string{"curl", "https://example.com"})
+	for _, e := range events {
+		typ, key := e.Value("type").String, e.Value("key")
+		switch typ {
+		case "SYSCALL":
+			if key.String != "susp_activity" {
+				t.Errorf("SYSCALL key = %q, want susp_activity", key.String)
+			}
+		default:
+			if key.Valid {
+				t.Errorf("%s record carries key %q", typ, key.String)
+			}
+		}
+	}
+	// Userspace records of an exec (ADD_USER) carry no key either.
+	for _, e := range auditRecordsForExec(execProc("/usr/sbin/useradd", "useradd", 0), "/usr/sbin/useradd", []string{"useradd", "bob"}) {
+		if e.Value("type").String != "SYSCALL" && e.Value("key").Valid {
+			t.Errorf("%s record carries key %q", e.Value("type").String, e.Value("key").String)
+		}
+	}
+}
+
+// "Suspicious C2 Activities" selects on the key alone: one exec must match it
+// once, not once per record.
+func TestKeyRuleMatchesOncePerExec(t *testing.T) {
+	dir := auditRulesDir(t)
+	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatalf("loading rules: %v", err)
+	}
+	n := 0
+	for _, e := range auditRecordsForExec(execProc("/usr/bin/ssh", "ssh", 1000), "/usr/bin/ssh", []string{"ssh", "git@github.com"}) {
+		fields := map[string]string{}
+		e.ForEach(func(k, v string) { fields[k] = v })
+		for _, r := range c.EvalFieldsMap(fields) {
+			if r.Title == "Suspicious C2 Activities" {
+				n++
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("Suspicious C2 Activities matched %d times for one exec, want 1", n)
+	}
+}
+
 func TestExecKey(t *testing.T) {
 	for _, p := range []string{"/usr/bin/wget", "/bin/nc", "/usr/sbin/ss", "/usr/local/bin/xfreerdp"} {
 		if execKey(p) != "susp_activity" {

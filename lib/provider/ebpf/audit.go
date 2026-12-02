@@ -290,6 +290,10 @@ func auditRecordsForExec(p *auditProc, filename string, argv []string) []provide
 
 	events := make([]provider.Event, 0, 4)
 	events = append(events, p.syscallRecord())
+	// auditd writes a rule's key on the SYSCALL record only. On every record
+	// of the exec, a rule keyed on it (lnx_auditd_susp_c2_commands) matched
+	// each execution three times.
+	p.key = ""
 
 	execve := p.baseFields("EXECVE")
 	execve.AddField("argc", strconv.Itoa(len(argv)))
