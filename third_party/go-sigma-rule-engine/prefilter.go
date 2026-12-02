@@ -391,11 +391,6 @@ func NewLiteralSet(lits []string) (*LiteralSet, error) {
 // Len is the number of literals.
 func (s *LiteralSet) Len() int { return len(s.lits) }
 
-// TableBytes is the size of the automaton's tables.
-func (s *LiteralSet) TableBytes() int {
-	return 4 * (len(s.delta) + len(s.outStart) + len(s.outs))
-}
-
 // Words is the number of uint64 words a result bit set for Scan needs.
 func (s *LiteralSet) Words() int { return (len(s.lits) + 63) / 64 }
 
