@@ -269,7 +269,15 @@ func (s *SigmaConsumer) HandleEvent(event provider.Event) error {
 			continue
 		}
 		// Logsource routing: service-specific rules only see their own events.
-		if svc := s.ruleServices[i]; svc != "" && !hasService(eventServices, svc) {
+		svc := s.ruleServices[i]
+		if svc != "" && !hasService(eventServices, svc) {
+			continue
+		}
+		// Rules with neither service nor category (keyword lists written for
+		// log lines) skip auditd-style records: an exec's EXECVE record
+		// repeats the command line of its process_creation event, so one
+		// command would match twice.
+		if svc == "" && s.ruleCategories[i] == "" && hasService(eventServices, "auditd") {
 			continue
 		}
 		if res, matched := tree.Eval(wrapped); matched {
@@ -531,7 +539,9 @@ func (w *sigmaEventWrapper) Select(key string) (interface{}, bool) {
 
 // Keywords implements sigma.Keyworder — returns unstructured message fields.
 // KeywordProvider is implemented by events whose keyword-searchable text is
-// narrower than all field values (e.g. syslog lines: the message only).
+// narrower than all field values (syslog lines: the message only; eBPF
+// events: a process's command line, a created file's name, an auditd-style
+// record's own fields).
 type KeywordProvider interface {
 	KeywordValues() []string
 }

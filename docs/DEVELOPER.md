@@ -178,7 +178,13 @@ Every event in the pipeline implements this. The `enrichment.DataFields`
 embedding gives access to `Value("Image")`, `Value("CommandLine")`, etc.
 Events may also implement `sigma.ServiceProvider` (`Services() []string`, used
 for logsource routing) and `sigma.KeywordProvider` (narrows keyword matching,
-e.g. to a syslog line's message).
+e.g. to a syslog line's message). eBPF events offer one text each: a process's
+`CommandLine` (not `ParentCommandLine`), a created file's `TargetFilename`,
+nothing for network and BPF events, and an auditd-style record's own fields
+(EXECVE and PATH records leave out the SYSCALL fields they carry for context,
+`syscallContextFields`). Rules with neither logsource service nor category
+skip auditd-style records, whose EXECVE repeats the process event's command
+line.
 
 ### provider.EventProvider (lib/provider/provider.go)
 

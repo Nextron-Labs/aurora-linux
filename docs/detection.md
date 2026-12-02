@@ -46,7 +46,7 @@ How the rules Aurora ships fare. The packages and `aurora-util update-signatures
 | `file_event` | 8 of 8 | |
 | `network_connection` | 5 of 5 | 3 of them need DestinationHostname (see [DNS correlation](#dns-correlation)) |
 | `auditd` | 53 of 53 | All 53 fire on Aurora's records in the test suite |
-| `builtin` | 22 of 22 | 7 are for one log service (`sshd`, `cron`, `vsftpd`, ...) and need the syslog input. The other 15 are keyword rules, which also search the field values of the eBPF events |
+| `builtin` | 22 of 22 | 7 are for one log service (`sshd`, `cron`, `vsftpd`, ...) and need the syslog input. The other 15 are keyword rules, which also search the command lines of new processes and the names of created files |
 | `emerging-threats` | 34 of 34 | 20 process, 8 file, 1 auditd, 1 keyword and 4 log-service rules (`sshd`, `auth`, `sudo`) |
 
 All 244 rules load. Two of them can never match:
