@@ -42,7 +42,7 @@ The helper creates its file in `/run/aurora-linux` (the systemd unit's `RuntimeD
 Sometimes the self-test can't check a sensor:
 
 - The helper couldn't do the action: neither directory is writable (read-only root, missing `/tmp` in a minimal container, no free inodes) or loopback is down.
-- The helper was killed, for example after 5 seconds on an overloaded host, or couldn't be started at all.
+- The helper was killed, for example after 5 seconds on an overloaded host, or couldn't be started at all. Once the helper has started, the exec sensor is still checked: starting the helper is itself an exec.
 - Inside a pid namespace, Aurora learns the helper's pid from its first exec event. If that event doesn't arrive within 2 seconds, Aurora doesn't let the helper go on. If the exec sensor has caught up and still reported nothing, the exec sensor counts as silent. The other sensors are inconclusive. Without the exec sensor, the self-test can't run inside a pid namespace.
 
 Inconclusive rounds never raise `blind-source` and never make Aurora exit. They don't end a run of misses either, so killing the helper every other round can't hide a blinded sensor. When a sensor is inconclusive two rounds in a row, Aurora raises a medium `canary-inconclusive` alert with the reason, for example `the canary could not create its probe file: /run/aurora-linux: read-only file system; /tmp: no such file or directory`. The alert repeats at most once an hour per sensor while the problem lasts. Until the cause is fixed, a blinded sensor of that type goes unnoticed.
@@ -66,5 +66,5 @@ Without BPF-LSM, Aurora logs a warning and stays in `detect` mode.
 - The kernel's own BPF and LSM can only be fully protected with Secure Boot and kernel lockdown.
 - In `detect` mode, a SIGKILL can stop Aurora before its alert is written. The `unclean-previous-exit` alert on the next start covers that.
 - After a kill, Aurora sees nothing until systemd has started it again: 3 seconds plus its startup time. Killing it again each time it comes back keeps it down for as long as the attacker keeps that up.
-- A root attacker who makes the self-test inconclusive (by killing the helper or making its directories unwritable) also stops it from detecting a blinded sensor. That shows up as `canary-inconclusive` alerts, not as `blind-source`.
+- A root attacker who makes the self-test inconclusive (by killing the helper or making its directories unwritable) also stops it from detecting a blinded file, network or audit sensor. That shows up as `canary-inconclusive` alerts, not as `blind-source`. The exec sensor is still checked, because starting the helper is itself an exec.
 - On kernels without fentry, Aurora falls back to syscall tracepoints and misses signals to single threads and process groups. See [Kernel support](detection.md#kernel-support).

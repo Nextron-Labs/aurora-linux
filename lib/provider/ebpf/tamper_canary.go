@@ -111,8 +111,8 @@ type canaryRun struct {
 func classify(e provider.Event) (string, bool) {
 	switch e.Source() {
 	case SourceProcessExec:
-		// Only the post-registration exec (stage 2) proves the sensor.
-		return SourceProcessExec, strings.Contains(e.Value("CommandLine").String, CanaryStage2Arg)
+		// Either exec of the helper: its start (stage 1) or its re-exec.
+		return SourceProcessExec, true
 	case SourceFileCreate:
 		return SourceFileCreate, true
 	case SourceNetConnect:
@@ -301,6 +301,8 @@ func (c *Canary) Check(sources []string, timeout, maxBacklog time.Duration, prog
 
 	run := &canaryRun{pid: pid, seen: map[string]bool{}}
 	c.mu.Lock()
+	// The helper's first exec may have arrived while it was spawning.
+	run.seen[SourceProcessExec] = learn.seen[SourceProcessExec] && c.spawnPid == pid
 	c.run = run
 	c.spawning, c.learn = false, nil
 	c.mu.Unlock()
@@ -344,8 +346,17 @@ func (c *Canary) finish(pid uint32) {
 // verdict classifies a round from the helper's report: sources whose action
 // the helper did not report done are inconclusive (with the reason), the
 // others are awaited.
+//
+// The exec source is always awaited. The helper was started, and
+// exec.Cmd.Start returns only after its execve succeeded, so an exec event
+// is due whatever the helper reports. Killing the helper before it reports
+// must not make a blinded exec sensor inconclusive.
 func (c *Canary) verdict(run *canaryRun, sources []string, rep canaryReport, helperFailure string, exited time.Time,
 	timeout, maxBacklog time.Duration, progress ProgressFunc, stop <-chan struct{}) CanaryResult {
+	if rep.done == nil {
+		rep.done = map[string]bool{}
+	}
+	rep.done[actExec] = true
 	verify, unverified := rep.split(sources, helperFailure)
 	res := c.await(run, verify, exited, timeout, maxBacklog, progress, stop)
 	res.Inconclusive = unverified

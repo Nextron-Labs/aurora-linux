@@ -95,7 +95,9 @@ func TestCanaryKilledHelperIsInconclusive(t *testing.T) {
 	}
 }
 
-// A helper that died before reporting anything verifies nothing.
+// A helper that died before reporting anything leaves the file, network and
+// audit sources inconclusive. Its start was an exec, so the exec source is
+// still verified.
 func TestCanaryAbnormalExitIsInconclusive(t *testing.T) {
 	err := exec.Command("sh", "-c", "exit 3").Run()
 	cause := helperExitCause(err, false)
@@ -103,13 +105,33 @@ func TestCanaryAbnormalExitIsInconclusive(t *testing.T) {
 		t.Fatalf("cause = %q", cause)
 	}
 	c := &Canary{}
-	res := c.verdict(seenRun(), allCanarySources, parseCanaryReport(nil), cause, time.Now(),
+	res := c.verdict(seenRun(SourceProcessExec), allCanarySources, parseCanaryReport(nil), cause, time.Now(),
 		10*time.Millisecond, time.Second, caughtUp, nil)
-	if len(res.Missing) != 0 || len(res.Inconclusive) != len(allCanarySources) {
+	if len(res.Missing) != 0 || len(res.Inconclusive) != len(allCanarySources)-1 {
 		t.Fatalf("got %+v", res)
 	}
-	if !strings.Contains(res.Inconclusive[SourceProcessExec], "exited with status 3") {
-		t.Fatalf("exec: %q", res.Inconclusive[SourceProcessExec])
+	if _, ok := res.Inconclusive[SourceProcessExec]; ok {
+		t.Fatalf("exec inconclusive: %q", res.Inconclusive[SourceProcessExec])
+	}
+	if !strings.Contains(res.Inconclusive[SourceAudit], "exited with status 3") {
+		t.Fatalf("audit: %q", res.Inconclusive[SourceAudit])
+	}
+}
+
+// Killing the helper before it reports must not hide a blinded exec sensor:
+// the helper's start was an exec, so a missing exec event is still blind.
+func TestCanaryKilledHelperCannotHideBlindExec(t *testing.T) {
+	err := exec.Command("sh", "-c", "kill -KILL $$").Run()
+	cause := helperExitCause(err, false)
+	c := &Canary{}
+	res := c.verdict(seenRun(), allCanarySources, parseCanaryReport(nil), cause, time.Now(),
+		10*time.Millisecond, time.Second, caughtUp, nil)
+	if !slices.Equal(res.Missing, []string{SourceProcessExec}) {
+		t.Fatalf("missing = %v, want the exec source blind", res.Missing)
+	}
+	if len(res.Inconclusive) != len(allCanarySources)-1 ||
+		!strings.Contains(res.Inconclusive[SourceFileCreate], "killed by signal 9") {
+		t.Fatalf("inconclusive = %v", res.Inconclusive)
 	}
 }
 
