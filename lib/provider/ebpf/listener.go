@@ -41,12 +41,11 @@ type Listener struct {
 
 	// eBPF objects and links
 	execObjs  *execMonitorObjects
-	fileObjs  *fileMonitorObjects
+	fileColl  *ebpf.Collection // file_hooks.c or file_monitor.c (listener_file.go)
+	fileLinks []link.Link
 	netObjs   *netMonitorObjects
 	bpfObjs   *bpfMonitorObjects
 	execLink  link.Link
-	fileEnter link.Link
-	fileExit  link.Link
 	netLink   link.Link
 	bpfEnter  link.Link
 	bpfExit   link.Link
@@ -305,46 +304,6 @@ func (l *Listener) initExec() error {
 	l.execObjs = objs
 	l.execLink = lnk
 	l.execReader = rd
-
-	return nil
-}
-
-// initFile loads the file monitor BPF program and attaches to openat enter/exit.
-func (l *Listener) initFile() error {
-	objs := &fileMonitorObjects{}
-	if err := loadFileMonitorObjects(objs, nil); err != nil {
-		return classifyBPFError(err, "file_monitor")
-	}
-	if err := l.registerSelfPID(objs.SelfPids, "file"); err != nil {
-		objs.Close()
-		return err
-	}
-
-	enter, err := link.Tracepoint("syscalls", "sys_enter_openat", objs.TraceSysEnterOpenat, nil)
-	if err != nil {
-		objs.Close()
-		return fmt.Errorf("attaching sys_enter_openat: %w", err)
-	}
-
-	exit, err := link.Tracepoint("syscalls", "sys_exit_openat", objs.TraceSysExitOpenat, nil)
-	if err != nil {
-		enter.Close()
-		objs.Close()
-		return fmt.Errorf("attaching sys_exit_openat: %w", err)
-	}
-
-	rd, err := ringbuf.NewReader(objs.FileEvents)
-	if err != nil {
-		exit.Close()
-		enter.Close()
-		objs.Close()
-		return fmt.Errorf("creating file ring buffer reader: %w", err)
-	}
-
-	l.fileObjs = objs
-	l.fileEnter = enter
-	l.fileExit = exit
-	l.fileReader = rd
 
 	return nil
 }
@@ -633,14 +592,16 @@ type bpfExecEvent struct {
 	Args        [auditArgsMax]byte
 }
 
+// bpfFileEvent mirrors struct file_event in bpf/file_event.h.
 type bpfFileEvent struct {
 	TimestampNs uint64
 	Pid         uint32
 	Uid         uint32
 	Dfd         int32
-	Flags       uint32
-	Filename    [256]byte
+	OpenFlags   uint32
+	Flags       uint32 // fileFlag*
 	FilenameLen uint32
+	Filename    [filePathBytes]byte
 }
 
 // bpfNetEvent mirrors struct net_event in bpf/aurora_net.h.
@@ -766,7 +727,10 @@ func (l *Listener) parseExecEventDetails(data []byte) (*ebpfEvent, *execDetails,
 		parentImage, parentCmdline,
 	)
 
-	// Store in correlator for future parent lookups
+	// Store in correlator for future parent lookups. This is the only store:
+	// it happens before the event is handed on, so the next exec record (a
+	// fast child) finds it, and also for events the agent then drops
+	// (--process-exclude), whose children still need their parent.
 	if l.correlator != nil {
 		l.correlator.Store(pid, &enrichment.ProcessInfo{
 			PID:              pid,
@@ -807,17 +771,14 @@ func (l *Listener) parseFileEvent(data []byte) (*ebpfEvent, error) {
 
 	pid := raw.Pid
 	uid := raw.Uid
-	filename := nullTermStr(raw.Filename[:], int(raw.FilenameLen))
-
-	// Resolve filename to absolute path
-	targetFilename := resolveFilename(pid, filename, raw.Dfd)
+	targetFilename := fileTargetName(&raw, resolveFilename)
 
 	// Resolve Image
 	image := l.processImage(pid)
 
 	username := l.userCache.Lookup(uid)
 
-	fields := buildFileFieldsMap(pid, uid, targetFilename, image, username, raw.Flags)
+	fields := buildFileFieldsMap(pid, uid, targetFilename, image, username, raw.OpenFlags)
 
 	return &ebpfEvent{
 		id: provider.EventIdentifier{
@@ -910,8 +871,8 @@ func (l *Listener) LostEvents() uint64 {
 	if l.execObjs != nil {
 		total += readLostCounter(l.execObjs.LostEvents)
 	}
-	if l.fileObjs != nil {
-		total += readLostCounter(l.fileObjs.FileLostEvents)
+	if l.fileColl != nil {
+		total += readLostCounter(l.fileColl.Maps["file_lost_events"])
 	}
 	if l.netObjs != nil {
 		total += readLostCounter(l.netObjs.NetLostEvents)
@@ -993,16 +954,12 @@ func (l *Listener) Close() error {
 			closeErrs = append(closeErrs, fmt.Errorf("closing exec link: %w", err))
 		}
 	}
-	if l.fileEnter != nil {
-		if err := l.fileEnter.Close(); err != nil {
-			closeErrs = append(closeErrs, fmt.Errorf("closing file enter link: %w", err))
+	for _, lnk := range l.fileLinks {
+		if err := lnk.Close(); err != nil {
+			closeErrs = append(closeErrs, fmt.Errorf("closing file link: %w", err))
 		}
 	}
-	if l.fileExit != nil {
-		if err := l.fileExit.Close(); err != nil {
-			closeErrs = append(closeErrs, fmt.Errorf("closing file exit link: %w", err))
-		}
-	}
+	l.fileLinks = nil
 	if l.netLink != nil {
 		if err := l.netLink.Close(); err != nil {
 			closeErrs = append(closeErrs, fmt.Errorf("closing net link: %w", err))
@@ -1041,10 +998,8 @@ func (l *Listener) Close() error {
 			closeErrs = append(closeErrs, fmt.Errorf("closing exec objects: %w", err))
 		}
 	}
-	if l.fileObjs != nil {
-		if err := l.fileObjs.Close(); err != nil {
-			closeErrs = append(closeErrs, fmt.Errorf("closing file objects: %w", err))
-		}
+	if l.fileColl != nil {
+		l.fileColl.Close()
 	}
 	if l.netObjs != nil {
 		if err := l.netObjs.Close(); err != nil {

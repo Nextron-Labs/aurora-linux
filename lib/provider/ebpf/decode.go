@@ -99,9 +99,12 @@ func decodeTamperEvent(b []byte, e *bpfTamperEvent) error {
 	return nil
 }
 
-// struct file_event: ts, pid, uid, dfd, flags, filename[256], filename_len
+// filePathBytes is FILE_PATH of bpf/file_event.h.
+const filePathBytes = 512
+
+// struct file_event: ts, pid, uid, dfd, open_flags, flags, filename_len, filename[512]
 const (
-	fileEventSize = 8 + 4*4 + 256 + 4
+	fileEventSize = 8 + 6*4 + filePathBytes
 	// struct net_event (aurora_net.h): ts, pid, uid, lport, rport, laddr[16],
 	// raddr[16], family, initiated, flags, pad
 	netEventSize = 8 + 4 + 4 + 2 + 2 + 16 + 16 + 1 + 1 + 1 + 1
@@ -117,9 +120,10 @@ func decodeFileEvent(b []byte, e *bpfFileEvent) error {
 	e.Pid = le.Uint32(b[8:])
 	e.Uid = le.Uint32(b[12:])
 	e.Dfd = int32(le.Uint32(b[16:]))
-	e.Flags = le.Uint32(b[20:])
-	copy(e.Filename[:], b[24:280])
-	e.FilenameLen = le.Uint32(b[280:])
+	e.OpenFlags = le.Uint32(b[20:])
+	e.Flags = le.Uint32(b[24:])
+	e.FilenameLen = le.Uint32(b[28:])
+	copy(e.Filename[:], b[32:32+filePathBytes])
 	return nil
 }
 

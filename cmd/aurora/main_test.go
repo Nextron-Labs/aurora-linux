@@ -57,8 +57,10 @@ func TestApplyCLIOverrides(t *testing.T) {
 	flags.StringVar(&cli.TCPTarget, "tcp-target", "", "")
 	flags.BoolVar(&cli.SigmaNoCollapseWS, "sigma-no-collapse-ws", false, "")
 	flags.StringVar(&cli.PprofListen, "pprof-listen", "", "")
+	flags.IntVar(&cli.CorrelationCacheMB, "correlation-cache-mb", 0, "")
 
 	if err := flags.Parse([]string{
+		"--correlation-cache-mb", "32",
 		"--rules", "/tmp/cli-rules",
 		"--audit-log", "/tmp/cli-audit.log",
 		"--filename-iocs", "/tmp/filename-iocs.txt",
@@ -101,6 +103,9 @@ func TestApplyCLIOverrides(t *testing.T) {
 	}
 	if dst.PprofListen != "127.0.0.1:6060" {
 		t.Fatalf("PprofListen = %q, want CLI value", dst.PprofListen)
+	}
+	if dst.CorrelationCacheMB != 32 {
+		t.Fatalf("CorrelationCacheMB = %d, want CLI value", dst.CorrelationCacheMB)
 	}
 	if dst.LogFile != "/tmp/from-config.log" {
 		t.Fatalf("LogFile should remain config value when CLI flag unchanged, got %q", dst.LogFile)

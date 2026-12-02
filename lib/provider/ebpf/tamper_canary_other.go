@@ -2,9 +2,16 @@
 
 package ebpf
 
-import "os/exec"
+import (
+	"errors"
+	"os/exec"
+)
 
-func canaryActions(string) {}
+var errCanaryUnsupported = errors.New("not supported on this platform")
+
+func canarySysinfo() error { return errCanaryUnsupported }
+
+func canaryConnect() error { return errCanaryUnsupported }
 
 // setPdeathsig is Linux-only (no parent-death signal elsewhere).
 func setPdeathsig(*exec.Cmd) {}

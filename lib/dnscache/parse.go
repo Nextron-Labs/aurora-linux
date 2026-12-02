@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/netip"
 	"strings"
+	"unicode/utf8"
 )
 
 // Answer is one address record of a DNS response.
@@ -21,10 +22,29 @@ const (
 	typeA        = 1
 	typeAAAA     = 28
 	classIN      = 1
-	maxPointers  = 32 // compression pointers followed per name (loop guard)
+	// maxNameLen is the longest name on the wire, length octets and the
+	// root label included (RFC 1035 section 3.1): 253 characters as text.
+	// Labels are at most 63 bytes by their encoding.
+	maxNameLen = 255
+	// maxPointers bounds the compression pointers followed per name. A
+	// compressor points only at labels it wrote, so at least one label lies
+	// between two pointers of a name, and a name of maxNameLen bytes has at
+	// most 127 labels.
+	maxPointers = (maxNameLen + 1) / 2
 )
 
-var errShort = errors.New("dns: message too short")
+// The parser runs on every packet from port 53, so rejecting one must not
+// allocate.
+var (
+	errShort           = errors.New("dns: message too short")
+	errNotResponse     = errors.New("dns: not a response")
+	errRcode           = errors.New("dns: error response")
+	errQuestions       = errors.New("dns: expected one question")
+	errBadLabel        = errors.New("dns: bad label type")
+	errNameTooLong     = errors.New("dns: name longer than 255 bytes")
+	errBadPointer      = errors.New("dns: compression pointer does not point backwards")
+	errTooManyPointers = errors.New("dns: too many compression pointers")
+)
 
 // ParseResponse returns the question name of a successful DNS response and its
 // A and AAAA answers. Every address is attributed to the question name, which
@@ -36,15 +56,15 @@ func ParseResponse(msg []byte) (string, []Answer, error) {
 	}
 	flags := binary.BigEndian.Uint16(msg[2:4])
 	if flags&0x8000 == 0 {
-		return "", nil, errors.New("dns: not a response")
+		return "", nil, errNotResponse
 	}
 	if flags&0x000f != 0 {
-		return "", nil, errors.New("dns: error response")
+		return "", nil, errRcode
 	}
 	qd := int(binary.BigEndian.Uint16(msg[4:6]))
 	an := int(binary.BigEndian.Uint16(msg[6:8]))
 	if qd != 1 {
-		return "", nil, errors.New("dns: expected one question")
+		return "", nil, errQuestions
 	}
 
 	name, off, err := readName(msg, dnsHeaderLen)
@@ -87,12 +107,22 @@ func ParseResponse(msg []byte) (string, []Answer, error) {
 	return name, answers, nil
 }
 
-// readName decodes the domain name at off and returns it with the offset
-// just after it in msg (after the first compression pointer, if any).
+// readName decodes the domain name at off and returns it, lower-case and
+// without the trailing dot, with the offset just after it in msg (after the
+// first compression pointer, if any).
+//
+// The work is bounded by the protocol limits, whatever the message: the name
+// may be at most maxNameLen bytes long on the wire, and a compression pointer
+// is followed only to an offset after the header and before the start of the
+// segment it ends, so pointers cannot loop, and at most maxPointers of them.
+// The labels are copied into a fixed buffer; only the result is allocated.
 func readName(msg []byte, off int) (string, int, error) {
-	var labels []string
+	var buf [maxNameLen]byte // the text form, at most maxNameLen-2 bytes
+	n := 0                   // bytes used in buf
+	wire := 1                // wire length so far, the root label included
 	end := -1
-	for jumps := 0; ; {
+	start := off // where the current segment of labels starts
+	for pointers := 0; ; {
 		if off >= len(msg) {
 			return "", 0, errShort
 		}
@@ -102,32 +132,62 @@ func readName(msg []byte, off int) (string, int, error) {
 			if end < 0 {
 				end = off + 1
 			}
-			return strings.ToLower(strings.Join(labels, ".")), end, nil
+			return lowerName(buf[:n]), end, nil
 		case l&0xc0 == 0xc0:
 			if off+1 >= len(msg) {
 				return "", 0, errShort
 			}
-			if jumps++; jumps > maxPointers {
-				return "", 0, errors.New("dns: compression loop")
+			ptr := int(binary.BigEndian.Uint16(msg[off:off+2]) & 0x3fff)
+			if ptr < dnsHeaderLen || ptr >= start {
+				return "", 0, errBadPointer
+			}
+			if pointers++; pointers > maxPointers {
+				return "", 0, errTooManyPointers
 			}
 			if end < 0 {
 				end = off + 2
 			}
-			off = int(binary.BigEndian.Uint16(msg[off:off+2]) & 0x3fff)
+			off, start = ptr, ptr
 		case l&0xc0 != 0:
-			return "", 0, errors.New("dns: bad label")
+			return "", 0, errBadLabel
 		default:
+			if wire += 1 + l; wire > maxNameLen {
+				return "", 0, errNameTooLong
+			}
 			if off+1+l > len(msg) {
 				return "", 0, errShort
 			}
-			labels = append(labels, string(msg[off+1:off+1+l]))
+			if n > 0 {
+				buf[n] = '.'
+				n++
+			}
+			n += copy(buf[n:], msg[off+1:off+1+l])
 			off += 1 + l
 		}
 	}
 }
 
-// skipName returns the offset just after the domain name at off.
+// lowerName returns name as a string with ASCII letters lowered in place.
+// DNS compares names case-insensitively in ASCII only; a name with other
+// bytes is not a host name and is lowered as Unicode, which also replaces
+// invalid UTF-8.
+func lowerName(name []byte) string {
+	for i, c := range name {
+		switch {
+		case c >= utf8.RuneSelf:
+			return strings.ToLower(string(name))
+		case 'A' <= c && c <= 'Z':
+			name[i] = c + 'a' - 'A'
+		}
+	}
+	return string(name)
+}
+
+// skipName returns the offset just after the domain name at off. It does not
+// follow compression pointers, so its work is linear in the bytes it skips;
+// the part of the name before a pointer must still fit in maxNameLen bytes.
 func skipName(msg []byte, off int) (int, error) {
+	wire := 1
 	for {
 		if off >= len(msg) {
 			return 0, errShort
@@ -142,8 +202,11 @@ func skipName(msg []byte, off int) (int, error) {
 			}
 			return off + 2, nil
 		case l&0xc0 != 0:
-			return 0, errors.New("dns: bad label")
+			return 0, errBadLabel
 		default:
+			if wire += 1 + l; wire > maxNameLen {
+				return 0, errNameTooLong
+			}
 			off += 1 + l
 		}
 	}
