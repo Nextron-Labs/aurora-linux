@@ -53,6 +53,20 @@ builds as part of the Aurora module.
   was unsupported or broken. It has one entry per file counted in `Failed` or
   `Unsupported`, sorted by path. Upstream only reports the counts.
   (`ruleset.go`)
+- **A broken rule file is skipped, never fatal.** A detection identifier
+  without a value (`selection:` with nothing under it), an empty `-` item in
+  a selection list, and `all of them` or `1 of them` in a rule without
+  identifiers are load errors. Upstream panicked on the first two while
+  building the error message or reflecting on `nil`, and `all of them` without
+  identifiers was an empty conjunction that matched every event. A `*yml`
+  file that cannot be read (a dangling symlink, a directory named `x.yml`)
+  and a directory below a root that cannot be listed are entries in `Skipped`,
+  counted in `Failed`. Upstream stopped loading all rules on the first one, or
+  panicked when `filepath.Walk` passed a nil `FileInfo`. A root that cannot be
+  read is still an error. A panic while parsing one rule, in the parser or in
+  the condition lexer's goroutine, skips that rule with an "internal error"
+  reason. (`errors.go`, `ident.go`, `tree.go`, `rule.go`, `ruleset.go`,
+  `lexer.go`, `parser.go`)
 - **`Tree.Fields`, `Tree.CanMatch`, `Tree.MissingFields`.** Static analysis of
   a rule against the fields an event source can emit. `CanMatch(known)` is
   false if the rule needs a field `known` rejects: a selection needs all its

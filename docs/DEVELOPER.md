@@ -51,7 +51,7 @@ aurora-linux/
 │       ├── config.go            YAML config file (--config)
 │       ├── validate.go          Startup parameter validation (user-facing errors)
 │       ├── output_format.go     syslog/json format resolution
-│       ├── output_sinks.go      log file, TCP and UDP sinks
+│       ├── output_sinks.go      log file sink; queued, non-blocking TCP and UDP sinks
 │       └── tamper.go            Anti-tamper: alerts, canary loop, event-loss checks
 ├── cmd/aurora-util/             update-signatures, upgrade-aurora, collect-profile
 ├── lib/
@@ -180,7 +180,13 @@ Every event in the pipeline implements this. The `enrichment.DataFields`
 embedding gives access to `Value("Image")`, `Value("CommandLine")`, etc.
 Events may also implement `sigma.ServiceProvider` (`Services() []string`, used
 for logsource routing) and `sigma.KeywordProvider` (narrows keyword matching,
-e.g. to a syslog line's message).
+e.g. to a syslog line's message). eBPF events offer one text each: a process's
+`CommandLine` (not `ParentCommandLine`), a created file's `TargetFilename`,
+nothing for network and BPF events, and an auditd-style record's own fields
+(EXECVE and PATH records leave out the SYSCALL fields they carry for context,
+`syscallContextFields`). Rules with neither logsource service nor category
+skip auditd-style records, whose EXECVE repeats the process event's command
+line.
 
 ### provider.EventProvider (lib/provider/provider.go)
 
@@ -548,6 +554,13 @@ most hosts: they get one summary notice naming the services and the flags that
 collect them, and a debug line each. `--strict-rules` fails startup on rules
 that could not be loaded or are excluded by field, not on those excluded by
 logsource (`ExcludedRule.NotApplicable`).
+
+One rule file never stops the load. A rule that does not parse, a `*yml` file
+that cannot be read and a subdirectory that cannot be listed are entries in
+`Ruleset.Skipped`, and `NewRuleset` turns a panic while parsing one rule into
+such an entry (the condition lexer, which runs in its own goroutine, sends its
+panic to the parser as an error). Only a `--rules` directory that cannot be
+read fails startup.
 
 `--dry-run` stops `Agent.Run` after the Sigma and IOC consumers loaded, before
 tracefs, eBPF, DNS and the other providers, and opens no outputs, so it runs

@@ -3,7 +3,9 @@
 package sigma
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sort"
 	"strings"
@@ -47,14 +49,16 @@ type Ruleset struct {
 	Total, Ok, Failed, Unsupported int
 
 	// Skipped names every rule file that did not load and says why. It has one
-	// entry per file counted in Failed or Unsupported, sorted by path.
+	// entry per file counted in Failed or Unsupported, sorted by path. A
+	// directory below a root that cannot be listed is an entry too, counted
+	// in Failed and Total.
 	// Aurora patch: upstream only reports the counts.
 	Skipped []SkippedRule
 }
 
 // SkippedRule describes a rule file that did not load.
 type SkippedRule struct {
-	// Path is the rule file.
+	// Path is the rule file, or a directory that cannot be listed.
 	Path string
 	// ID and Title come from the rule, and are empty if the file is not valid YAML.
 	ID, Title string
@@ -71,24 +75,59 @@ func oneLine(err error) string {
 	return strings.Join(strings.Fields(err.Error()), " ")
 }
 
+// buildTree is NewTree; tests replace it to simulate a parser bug.
+var buildTree = NewTree
+
+// newTreeRecovered builds the tree of one rule and returns a panic in the
+// parser as an error, so that a parser bug skips the rule instead of stopping
+// the program that loads the rules. Aurora patch.
+func newTreeRecovered(raw RuleHandle) (tree *Tree, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			tree, err = nil, fmt.Errorf("internal error in the rule parser: %v", p)
+		}
+	}()
+	return buildTree(raw)
+}
+
 // NewRuleset instanciates a Ruleset object
 func NewRuleset(c Config) (*Ruleset, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
+	var fail, unsupp, unlisted int
+	var skipped []SkippedRule
 	files, err := NewRuleFileList(c.Directory)
 	if err != nil {
-		return nil, err
+		// Aurora patch: a directory below a root that cannot be listed is
+		// reported like a rule that did not load, and counted in Total.
+		e, ok := err.(ErrBulkReadDir)
+		if !ok {
+			return nil, err
+		}
+		unlisted = len(e.Errs)
+		fail += unlisted
+		for _, de := range e.Errs {
+			reason := oneLine(de.Err)
+			var pe *fs.PathError
+			if errors.As(de.Err, &pe) {
+				reason = oneLine(pe.Err)
+			}
+			skipped = append(skipped, SkippedRule{Path: de.Path, Reason: "cannot list directory: " + reason})
+		}
 	}
-	var fail, unsupp int
-	var skipped []SkippedRule
 	rules, err := NewRuleList(files, !c.FailOnYamlParse, c.NoCollapseWS)
 	if err != nil {
 		switch e := err.(type) {
 		case ErrBulkParseYaml:
 			fail += len(e.Errs)
 			for _, pe := range e.Errs {
-				skipped = append(skipped, SkippedRule{Path: pe.Path, Reason: "invalid YAML: " + oneLine(pe.Err)})
+				reason := "invalid YAML: " + oneLine(pe.Err)
+				var readErr *fs.PathError
+				if errors.As(pe.Err, &readErr) {
+					reason = "cannot read file: " + oneLine(readErr.Err)
+				}
+				skipped = append(skipped, SkippedRule{Path: pe.Path, Reason: reason})
 			}
 		default:
 			return nil, err
@@ -105,7 +144,7 @@ loop:
 			})
 			continue loop
 		}
-		tree, err := NewTree(raw)
+		tree, err := newTreeRecovered(raw)
 		if err != nil {
 			sk := SkippedRule{Path: raw.Path, ID: raw.ID, Title: raw.Title, Reason: oneLine(err)}
 			switch err.(type) {
@@ -127,7 +166,7 @@ loop:
 		Failed:      fail,
 		Ok:          len(set),
 		Unsupported: unsupp,
-		Total:       len(files),
+		Total:       len(files) + unlisted,
 		Skipped:     skipped,
 	}, nil
 }

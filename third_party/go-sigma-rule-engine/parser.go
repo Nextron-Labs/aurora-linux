@@ -1,6 +1,9 @@
+// Modified by Nextron Systems GmbH, 2026. Original: github.com/markuskont/go-sigma-rule-engine v0.3.0 (Apache-2.0). See README.md.
+
 package sigma
 
 import (
+	"errors"
 	"fmt"
 )
 
@@ -59,6 +62,10 @@ func (p *parser) collect() error {
 	for item := range p.lex.items {
 		if item.T == TokUnsupp {
 			return ErrUnsupportedToken{Msg: item.Val}
+		}
+		// Aurora patch: the lexer sends TokErr when it panicked.
+		if item.T == TokErr {
+			return errors.New(item.Val)
 		}
 		if p.previous.T != TokBegin && !validTokenSequence(p.previous.T, item.T) {
 			return ErrInvalidTokenSeq{

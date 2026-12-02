@@ -80,6 +80,9 @@ func newBranch(d Detection, t []Item, depth int, noCollapseWS bool) (Branch, err
 			if !ok {
 				return nil, ErrMissingConditionItem{Key: item.Val}
 			}
+			if val == nil {
+				return nil, ErrEmptyIdentifier{Key: item.Val}
+			}
 			b, err := newRuleFromIdent(val, checkIdentType(item.Val, val), noCollapseWS)
 			if err != nil {
 				return nil, err
@@ -217,6 +220,9 @@ func extractWildcardIdents(d Detection, g *glob.Glob) ([]interface{}, error) {
 	rules := make([]interface{}, 0)
 	for k, v := range d {
 		if (*g).Match(k) {
+			if v == nil {
+				return nil, ErrEmptyIdentifier{Key: k}
+			}
 			rules = append(rules, v)
 		}
 	}
@@ -226,14 +232,23 @@ func extractWildcardIdents(d Detection, g *glob.Glob) ([]interface{}, error) {
 	return rules, nil
 }
 
+// Aurora patch: an empty identifier, and "them" without any identifier, are
+// errors. Upstream panicked on the first and turned "all of them" without
+// identifiers into an empty conjunction that matches every event.
 func extractAllToRules(d Detection, noCollapseWS bool) ([]Branch, error) {
 	rules := make([]Branch, 0)
 	for k, v := range d.Extract() {
+		if v == nil {
+			return nil, ErrEmptyIdentifier{Key: k}
+		}
 		b, err := newRuleFromIdent(v, checkIdentType(k, v), noCollapseWS)
 		if err != nil {
 			return nil, err
 		}
 		rules = append(rules, b)
+	}
+	if len(rules) == 0 {
+		return nil, fmt.Errorf("condition uses %q but the detection has no identifiers", TokIdentifierAll.Literal())
 	}
 	return rules, nil
 }

@@ -265,6 +265,76 @@ func TestInitializeLogsEverySkippedRuleWithReason(t *testing.T) {
 	}
 }
 
+// Rule files that made the engine panic or stop loading (empty identifiers, an
+// empty list item, a dangling symlink, a directory named *.yml) are skipped
+// and named in a warning. The valid rule still loads, and --strict-rules fails
+// without a panic.
+func TestInitializeSkipsBrokenRuleFiles(t *testing.T) {
+	dir := t.TempDir()
+	logsource := "  product: linux\n  category: process_creation"
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001", logsource,
+		"  sel:\n    Image|endswith: /bash", "sel"))
+	writeRule(t, dir, "empty_selection.yml", rule("empty selection", "00000000-0000-0000-0000-000000000002", logsource,
+		"  selection:", "selection"))
+	writeRule(t, dir, "empty_keywords.yml", rule("empty keywords", "00000000-0000-0000-0000-000000000003", logsource,
+		"  keywords:", "keywords"))
+	writeRule(t, dir, "empty_in_them.yml", rule("empty in them", "00000000-0000-0000-0000-000000000004", logsource,
+		"  sel1:\n    Image: /x\n  sel2:", "1 of them"))
+	writeRule(t, dir, "empty_list_item.yml", rule("empty list item", "00000000-0000-0000-0000-000000000005", logsource,
+		"  selection_a:\n    - Image: /x\n    -", "1 of selection_*"))
+	writeRule(t, dir, "all_of_nothing.yml", rule("all of nothing", "00000000-0000-0000-0000-000000000006", logsource,
+		"", "all of them"))
+	if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, ".#lock.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "linked_dir.yml")); err != nil {
+		t.Fatal(err)
+	}
+	broken := []string{"empty_selection.yml", "empty_keywords.yml", "empty_in_them.yml",
+		"empty_list_item.yml", "all_of_nothing.yml", ".#lock.yml", "linked_dir.yml"}
+
+	skipWarnings := func(hook *logrustest.Hook) map[string]string {
+		got := map[string]string{}
+		for _, e := range hook.AllEntries() {
+			if e.Message == "Sigma rule skipped: it could not be loaded" {
+				path, _ := e.Data["rule_path"].(string)
+				reason, _ := e.Data["reason"].(string)
+				got[filepath.Base(path)] = reason
+			}
+		}
+		return got
+	}
+
+	hook := logrustest.NewGlobal()
+	defer hook.Reset()
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info"})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatalf("InitializeWithRules: %v", err)
+	}
+	if n := len(c.ruleset.Rules); n != 1 {
+		t.Errorf("active rules = %d, want 1 (ok.yml)", n)
+	}
+	if n := c.FailedRules(); n != len(broken) {
+		t.Errorf("FailedRules = %d, want %d", n, len(broken))
+	}
+	got := skipWarnings(hook)
+	for _, f := range broken {
+		if got[f] == "" {
+			t.Errorf("no skip warning with a reason for %s (warnings: %v)", f, got)
+		}
+	}
+
+	hook.Reset()
+	strict := New(Config{RuleDirs: []string{dir}, MinLevel: "info", StrictRules: true})
+	err := strict.InitializeWithRules([]string{dir})
+	if err == nil || !strings.Contains(err.Error(), "0 rule(s) can never match and 7 could not be loaded") {
+		t.Fatalf("--strict-rules error = %v", err)
+	}
+	if got := skipWarnings(hook); len(got) != len(broken) {
+		t.Errorf("--strict-rules: %d skip warnings, want one per broken file: %v", len(got), got)
+	}
+}
+
 // A rule that needs a field no enabled source emits can never match. It is
 // excluded, and the reason names only the fields that make it impossible.
 func TestInitializeExcludesRulesNeedingFieldsNoSourceEmits(t *testing.T) {

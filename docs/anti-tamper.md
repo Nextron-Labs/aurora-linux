@@ -22,7 +22,7 @@ Aurora treats attempts to stop or blind it as events of their own. Tamper alerts
 | Flooding the kernel so that events are dropped | `event-loss` alert with the number of lost events | Same |
 | Killing Aurora anyway (SIGKILL, OOM, crash) | The next start raises `unclean-previous-exit`. For a SIGKILL it names the sender. | Same |
 
-Aurora also hardens itself: it isn't dumpable, sets `oom_score_adj=-900` and ignores signals such as SIGHUP and SIGUSR1. The systemd unit restarts it whenever it exits.
+Aurora also hardens itself: it isn't dumpable, sets `oom_score_adj=-900` and ignores signals such as SIGHUP and SIGUSR1. The systemd unit restarts it 3 seconds after every exit, however often it exits: it has no start limit, so killing Aurora again and again doesn't leave it stopped once the kills end.
 
 All of this works when Aurora runs in a container (pid namespace) too.
 
@@ -53,4 +53,5 @@ Without BPF-LSM, Aurora logs a warning and stays in `detect` mode.
 - A root attacker can still run `systemctl stop aurora`, move Aurora to another cgroup, edit the unit or replace the binary. Aurora alerts where it can see this (a medium alert for the service manager's SIGTERM and cgroup writes, the unclean-exit marker). `RefuseManualStop=yes` in the unit tightens this.
 - The kernel's own BPF and LSM can only be fully protected with Secure Boot and kernel lockdown.
 - In `detect` mode, a SIGKILL can stop Aurora before its alert is written. The `unclean-previous-exit` alert on the next start covers that.
+- After a kill, Aurora sees nothing until systemd has started it again: 3 seconds plus its startup time. Killing it again each time it comes back keeps it down for as long as the attacker keeps that up.
 - On kernels without fentry, Aurora falls back to syscall tracepoints and misses signals to single threads and process groups. See [Kernel support](detection.md#kernel-support).
