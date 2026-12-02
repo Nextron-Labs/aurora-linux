@@ -40,7 +40,7 @@ func msgWith(parts ...[]byte) ([]byte, []int) {
 
 func TestReadNameLimits(t *testing.T) {
 	root := []byte{0}
-	cat := func(b ...[]byte) []byte { return slices.Concat(b...) }
+	cat := slices.Concat[[]byte]
 	for _, tc := range []struct {
 		name  string
 		parts [][]byte
