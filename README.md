@@ -17,6 +17,12 @@ Aurora Linux watches processes, files, network connections and the kernel throug
 - **Anti-tamper.** Alerts when someone kills, debugs or blinds Aurora, and can block those attempts.
 - **Optional syslog and journald input** for the SigmaHQ `linux/builtin` rules.
 
+## Presentation
+
+The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
+
+[![Title slide of the Aurora Linux v0.2.0 presentation](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
+
 ## Quick Start
 
 Download a package for your architecture from the [releases page](https://github.com/Nextron-Labs/aurora-linux/releases) and run Aurora in the foreground. The package includes a snapshot of the SigmaHQ Linux rules.
@@ -123,12 +129,6 @@ A cron job can do this every night, see [Installation](docs/installation.md#sche
 
 - The destination hostname of a connection comes from the DNS responses Aurora sees. DNS over TCP, TLS or HTTPS, and DNS in containers with their own network namespace, are not covered ([DNS correlation](docs/detection.md#dns-correlation)).
 - Not yet verified: most kernels from 5.8 to 5.16 (Ubuntu 20.04's 5.11, 5.13 and 5.15 work), and long-running operation.
-
-## Presentation
-
-The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
-
-[![Title slide of the Aurora Linux v0.2.0 presentation](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
 
 ## Documentation
 
