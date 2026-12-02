@@ -82,6 +82,7 @@ echo "logger $*" >>"$FAKE/calls"
 
 type maintenanceRun struct {
 	t    *testing.T
+	bash string
 	root string
 	fake string
 	env  []string
@@ -126,6 +127,7 @@ func newMaintenanceRun(t *testing.T) *maintenanceRun {
 
 	return &maintenanceRun{
 		t:    t,
+		bash: bash,
 		root: root,
 		fake: fake,
 		env: []string{
@@ -153,7 +155,10 @@ func (m *maintenanceRun) set(name, content string) {
 // and its log.
 func (m *maintenanceRun) run(extraEnv ...string) (int, string, string) {
 	m.t.Helper()
-	cmd := exec.Command(filepath.Join(m.root, "bin", "aurora-maintenance.sh"))
+	// Through bash, not by executing the file: it was just written, and a
+	// process another parallel test forks meanwhile can still hold it open
+	// for writing, which makes exec fail with ETXTBSY.
+	cmd := exec.Command(m.bash, filepath.Join(m.root, "bin", "aurora-maintenance.sh"))
 	cmd.Env = append(append([]string{}, m.env...), extraEnv...)
 	err := cmd.Run()
 	status := 0
