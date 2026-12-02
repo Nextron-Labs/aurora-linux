@@ -87,9 +87,25 @@ builds as part of the Aurora module.
   a pattern such as `ab*ba` no longer matches `aba`, because its prefix and
   suffix cannot overlap. The glob library (gobwas) checks them separately and
   says it does. (`pattern.go`)
+- **Literal prefilter: `Tree.RequiredAtoms` and `LiteralSet`.**
+  `RequiredAtoms` derives from a rule a necessary condition for it to match,
+  as clauses of literals ("atoms") that must occur in a field or in a keyword
+  value: every `|contains`, equals, `startswith` or `endswith` value and every
+  plain-text run of a wildcard value occurs in the value it matches. Regexes,
+  CIDR networks, numbers, glob ranges and alternatives, and anything under a
+  `not` add no condition; with whitespace collapsing, neither do literals with
+  whitespace. `GlobPattern` keeps the plain-text runs of its pattern for this
+  (`globLiterals`, which reads the pattern as the gobwas lexer does).
+  `LiteralSet` is an Aho-Corasick automaton that reports which of many
+  literals occur in a value, with the matchers' ASCII-only case folding, in
+  one pass. Aurora's Sigma consumer uses both to skip rules that cannot match
+  an event, so a field value is scanned once per event instead of once per
+  rule and pattern. Matching itself is unchanged. (`prefilter.go`,
+  `pattern.go`)
 - **Tests:** `load_test.go`, `not_test.go`, `skipped_test.go`,
-  `possible_test.go` and `fast_matchers_test.go` are new and cover the changes
-  above; `modifiers_test.go` is new. In `ident_test.go`, the case that
-  tested `/.../` regex keywords now tests them as plain values.
+  `possible_test.go`, `fast_matchers_test.go` and `prefilter_test.go` are new
+  and cover the changes above; `modifiers_test.go` is new. In
+  `ident_test.go`, the case that tested `/.../` regex keywords now tests them
+  as plain values.
   `parser_test.go` and `tree_test.go` only have comments reformatted by gofmt,
   as do a few comments in `pattern.go`.

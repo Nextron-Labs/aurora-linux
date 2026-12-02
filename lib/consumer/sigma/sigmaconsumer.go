@@ -37,9 +37,12 @@ type SigmaConsumer struct {
 	// ruleCategories[i] is the lower-cased logsource category of
 	// ruleset.Rules[i] ("" = no category).
 	ruleCategories []string
-	strictRules    bool
-	serviceHint    func([]string) string
-	excluded       []ExcludedRule
+	// prefilter skips rules whose required literals an event lacks (nil: no
+	// prefiltering).
+	prefilter   *prefilter
+	strictRules bool
+	serviceHint func([]string) string
+	excluded    []ExcludedRule
 
 	// Throttling: per-rule rate limiter to prevent duplicate spam
 	throttles     map[string]*rate.Limiter
@@ -209,6 +212,7 @@ func (s *SigmaConsumer) InitializeWithRules(ruleDirs []string) error {
 	s.ruleset = ruleset
 	s.ruleServices = ruleServices
 	s.ruleCategories = ruleCategories
+	s.prefilter = newPrefilter(filteredRules)
 	s.excluded = excluded
 	s.reportCoverage(ruleset, excluded)
 
@@ -233,6 +237,7 @@ func (s *SigmaConsumer) InitializeWithRules(ruleDirs []string) error {
 		"failed":       ruleset.Failed,
 		"unsupported":  ruleset.Unsupported,
 		"filtered_out": ruleset.Ok - len(ruleset.Rules),
+		"prefiltered":  s.prefilter.ruleCount(),
 	}).Info("Sigma rules loaded")
 
 	return nil
@@ -247,6 +252,27 @@ func (s *SigmaConsumer) HandleEvent(event provider.Event) error {
 		return nil
 	}
 
+	for _, result := range s.evalRules(event, s.prefilter) {
+		ruleID := result.ID
+		if ruleID == "" {
+			ruleID = result.Title
+		}
+
+		// Throttle check
+		if !s.allowMatch(ruleID) {
+			continue
+		}
+
+		s.matches.Add(1)
+		s.emitMatch(event, result)
+	}
+
+	return nil
+}
+
+// evalRules returns the rules that match event. pf may be nil (evaluate every
+// routed rule). The caller holds s.mu and has checked s.ruleset.
+func (s *SigmaConsumer) evalRules(event provider.Event, pf *prefilter) []sigma.Result {
 	wrapped := &sigmaEventWrapper{event: event}
 
 	var eventServices []string
@@ -261,6 +287,7 @@ func (s *SigmaConsumer) HandleEvent(event provider.Event) error {
 		category, routed = eventCategory(event.ID().EventID)
 	}
 
+	var lits *eventLiterals
 	var results []sigma.Result
 	for i, tree := range s.ruleset.Rules {
 		// Category routing: a process_creation rule never sees file events,
@@ -280,30 +307,21 @@ func (s *SigmaConsumer) HandleEvent(event provider.Event) error {
 		if svc == "" && s.ruleCategories[i] == "" && hasService(eventServices, "auditd") {
 			continue
 		}
+		// Literal prefilter: skip a rule that needs a literal the event
+		// lacks. Each field value is scanned once for all rules.
+		if pf != nil && pf.rules[i] != nil {
+			if lits == nil {
+				lits = newEventLiterals(pf, wrapped)
+			}
+			if !lits.mayMatch(i) {
+				continue
+			}
+		}
 		if res, matched := tree.Eval(wrapped); matched {
 			results = append(results, *res)
 		}
 	}
-	if len(results) == 0 {
-		return nil
-	}
-
-	for _, result := range results {
-		ruleID := result.ID
-		if ruleID == "" {
-			ruleID = result.Title
-		}
-
-		// Throttle check
-		if !s.allowMatch(ruleID) {
-			continue
-		}
-
-		s.matches.Add(1)
-		s.emitMatch(event, result)
-	}
-
-	return nil
+	return results
 }
 
 // allowMatch checks the per-rule rate limiter. Returns true if this match

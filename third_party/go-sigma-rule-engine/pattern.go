@@ -238,7 +238,7 @@ func NewStringMatcher(
 				if err != nil {
 					return nil, err
 				}
-				matcher = append(matcher, GlobPattern{Glob: &globNG, Lowercase: lower, NoCollapseWS: noCollapseWS})
+				matcher = append(matcher, GlobPattern{Glob: &globNG, Lowercase: lower, NoCollapseWS: noCollapseWS, literals: globLiterals(p)})
 			} else {
 				p = handleWhitespace(p, noCollapseWS)
 				matcher = append(matcher, ContentPattern{Token: p, Lowercase: lower, NoCollapseWS: noCollapseWS})
@@ -432,7 +432,7 @@ func newContainsMatcher(p string, lower, noCollapseWS bool) (StringMatcher, erro
 	if err != nil {
 		return nil, err
 	}
-	return GlobPattern{Glob: &globNG, Lowercase: lower, NoCollapseWS: noCollapseWS}, nil
+	return GlobPattern{Glob: &globNG, Lowercase: lower, NoCollapseWS: noCollapseWS, literals: globLiterals(p)}, nil
 }
 
 // canBypassGlob reports whether a byte-wise matcher gives the same answer as
@@ -606,6 +606,10 @@ type GlobPattern struct {
 	Glob         *glob.Glob
 	Lowercase    bool // pattern was compiled lower-cased (ASCII)
 	NoCollapseWS bool
+	// literals are the runs of plain text of the compiled pattern, which every
+	// value it matches contains (see globLiterals); Aurora patch, used by
+	// Tree.RequiredAtoms.
+	literals []string
 }
 
 // StringMatch implements StringMatcher
