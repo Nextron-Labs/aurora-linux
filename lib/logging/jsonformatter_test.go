@@ -191,3 +191,59 @@ func TestJSONFormatterErrorField(t *testing.T) {
 		t.Fatalf("error = %v, want %q", m["error"], want)
 	}
 }
+
+func TestJSONFormatterSigmaAlertReportsRuleLevel(t *testing.T) {
+	f := &JSONFormatter{}
+	cases := []struct {
+		ruleLevel string
+		logLevel  log.Level
+		wantLevel string
+		wantLog   string
+	}{
+		{"low", log.InfoLevel, "low", "info"},
+		{"medium", log.WarnLevel, "medium", "warning"},
+		{"high", log.ErrorLevel, "high", "error"},
+		{"critical", log.ErrorLevel, "critical", "error"},
+		{" Critical ", log.ErrorLevel, "critical", "error"},
+	}
+	for _, tc := range cases {
+		out, err := f.Format(&log.Entry{
+			Time:    time.Now(),
+			Level:   tc.logLevel,
+			Message: "Sigma match",
+			Data:    log.Fields{"sigma_rule": "x", "rule_level": tc.ruleLevel},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]interface{}
+		if err := json.Unmarshal(out, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["level"] != tc.wantLevel || m["log_level"] != tc.wantLog {
+			t.Fatalf("rule_level %q: level=%v log_level=%v, want %q/%q", tc.ruleLevel, m["level"], m["log_level"], tc.wantLevel, tc.wantLog)
+		}
+	}
+}
+
+func TestJSONFormatterKeepsLogLevelWithoutRuleLevel(t *testing.T) {
+	f := &JSONFormatter{}
+	for _, data := range []log.Fields{
+		{"sigma_rule": "x"},                         // rule without a level
+		{"rule_level": "high"},                      // not a Sigma alert
+		{"sigma_rule": "x", "rule_level": ""},       // empty level
+		{"sigma_rule": "x", "rule_level": "urgent"}, // not a Sigma level
+	} {
+		out, _ := f.Format(&log.Entry{Time: time.Now(), Level: log.WarnLevel, Data: data})
+		var m map[string]interface{}
+		if err := json.Unmarshal(out, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["level"] != "warning" {
+			t.Fatalf("%v: level = %v, want warning", data, m["level"])
+		}
+		if _, ok := m["log_level"]; ok {
+			t.Fatalf("%v: log_level must be absent", data)
+		}
+	}
+}

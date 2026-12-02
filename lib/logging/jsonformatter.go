@@ -3,10 +3,18 @@ package logging
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	log "github.com/sirupsen/logrus"
 )
+
+// sigmaLevels are the severities a Sigma rule can declare. Any other value
+// (a typo in a rule) leaves level as the log severity.
+var sigmaLevels = map[string]bool{
+	"informational": true, "info": true, "low": true,
+	"medium": true, "high": true, "critical": true,
+}
 
 // JSONFormatter formats log entries as single-line JSON objects, suitable for
 // SIEM ingestion.
@@ -34,6 +42,18 @@ func (f *JSONFormatter) Format(entry *log.Entry) ([]byte, error) {
 
 	data["timestamp"] = entry.Time.Format(tsFormat)
 	data["level"] = entry.Level.String()
+	// A Sigma alert reports the rule's own severity as "level", so that high
+	// and critical stay distinguishable. The log level it was emitted at
+	// (info, warning, error) moves to "log_level".
+	if _, isSigma := entry.Data["sigma_rule"]; isSigma {
+		if rl, ok := entry.Data["rule_level"].(string); ok {
+			rl = strings.ToLower(strings.TrimSpace(rl))
+			if sigmaLevels[rl] {
+				data["log_level"] = entry.Level.String()
+				data["level"] = rl
+			}
+		}
+	}
 	if entry.Message != "" {
 		data["message"] = entry.Message
 	}

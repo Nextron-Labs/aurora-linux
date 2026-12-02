@@ -66,7 +66,8 @@ Abridged JSON output for the SigmaHQ rule "Decode Base64 Encoded Text":
 
 ```json
 {
-  "level": "info",
+  "level": "low",
+  "log_level": "info",
   "message": "Sigma match",
   "sigma_title": "Decode Base64 Encoded Text",
   "rule_level": "low",

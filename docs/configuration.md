@@ -92,7 +92,8 @@ A complete Sigma alert in JSON (`--json`):
 
 ```json
 {
-  "level": "info",
+  "level": "low",
+  "log_level": "info",
   "message": "Sigma match",
   "sigma_rule": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "sigma_title": "Decode Base64 Encoded Text",
@@ -132,7 +133,7 @@ A complete Sigma alert in JSON (`--json`):
 - **`rule_*`** fields carry the rule's metadata.
 - **All other fields** come from the event. An event field whose name collides with an alert field gets an `event_` prefix.
 - **Secrets** in command lines (passwords, tokens) are redacted.
-- **The alert level** follows the rule level.
+- **`level`** is the rule's Sigma level (`informational`, `low`, `medium`, `high` or `critical`), the same as `rule_level`. `log_level` is the log severity the alert was written at: `info` for informational and low, `warning` for medium, `error` for high and critical. Rules without a level have no `log_level`, and `level` is the log severity.
 
 Other alert types:
 
