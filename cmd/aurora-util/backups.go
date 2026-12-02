@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -189,6 +190,10 @@ func newestBackupWith(dir, prefix, member string, wantDir bool) (string, error) 
 	return "", nil
 }
 
+// renameDir moves the staged or the backed-up rules into place; tests replace
+// it to make that fail.
+var renameDir = os.Rename
+
 // installRulesWithBackup replaces targetDir with a copy of sourceDir. The rules
 // it replaces move to a new backup in backupDir, together with a copy of the
 // SOURCE.txt at sourcePath that describes them. It returns the backup ("" if
@@ -198,6 +203,7 @@ func installRulesWithBackup(sourceDir, targetDir, sourcePath, backupDir string) 
 		return "", fmt.Errorf("creating target parent directory: %w", err)
 	}
 
+	removeStaleWorkDirs(targetDir)
 	stageDir := fmt.Sprintf("%s.new.%s", targetDir, timestampSuffix())
 	_ = os.RemoveAll(stageDir)
 	if err := copyDir(sourceDir, stageDir); err != nil {
@@ -231,12 +237,16 @@ func installRulesWithBackup(sourceDir, targetDir, sourcePath, backupDir string) 
 		return "", fmt.Errorf("checking existing target directory %q: %w", targetDir, err)
 	}
 
-	if err := os.Rename(stageDir, targetDir); err != nil {
+	if err := renameDir(stageDir, targetDir); err != nil {
+		_ = os.RemoveAll(stageDir)
 		if backupPath != "" {
-			_ = os.Rename(filepath.Join(backupPath, member), targetDir)
+			if rerr := renameDir(filepath.Join(backupPath, member), targetDir); rerr != nil {
+				// Keep the backup: it holds the only copy of the old rules.
+				return "", fmt.Errorf("installing new directory: %w; restoring the old rules also failed (%v), they are in %s",
+					err, rerr, backupPath)
+			}
 			_ = os.RemoveAll(backupPath)
 		}
-		_ = os.RemoveAll(stageDir)
 		return "", fmt.Errorf("installing new directory: %w", err)
 	}
 
@@ -260,6 +270,7 @@ func rollbackRules(targetDir, sourcePath, backupDir string) (string, error) {
 
 	rejected, hasRejected := readSignatureSource(sourcePath)
 
+	removeStaleWorkDirs(targetDir)
 	asideDir := fmt.Sprintf("%s.rollback.%s", targetDir, timestampSuffix())
 	hadTarget := false
 	if _, err := os.Lstat(targetDir); err == nil {
@@ -372,6 +383,43 @@ func rollbackBinary(installPath, backupDir string) (string, error) {
 		}
 	}
 	return entry, nil
+}
+
+// staleWorkDirAge is how old a staging or set-aside directory of an earlier
+// run must be before it is removed: such a run was killed half-way.
+const staleWorkDirAge = time.Hour
+
+// removeStaleWorkDirs removes the <target>.new.* and <target>.rollback.*
+// directories that runs killed half-way left next to targetDir, where a
+// --rules directory one level up would load them.
+func removeStaleWorkDirs(targetDir string) {
+	for _, kind := range []string{".new.", ".rollback."} {
+		matches, _ := filepath.Glob(targetDir + kind + "*")
+		for _, m := range matches {
+			if info, err := os.Lstat(m); err == nil && info.IsDir() && time.Since(info.ModTime()) > staleWorkDirAge {
+				_ = os.RemoveAll(m)
+			}
+		}
+	}
+}
+
+// clearRejected removes the mark a rollback left for prefix, so that the
+// version it removed is installed again.
+func clearRejected(backupDir, prefix string, dryRun bool) (updateOutcome, error) {
+	marker := filepath.Join(backupDir, prefix+rejectedSuffix)
+	if dryRun {
+		fmt.Printf("[dry-run] Would remove %s\n", marker)
+		return outcomeDryRun, nil
+	}
+	switch err := os.Remove(marker); {
+	case err == nil:
+		fmt.Printf("Removed %s: the version it names will be installed again\n", marker)
+	case errors.Is(err, fs.ErrNotExist):
+		fmt.Printf("No rolled-back version recorded (%s)\n", marker)
+	default:
+		return 0, fmt.Errorf("removing %s: %w", marker, err)
+	}
+	return outcomeCleared, nil
 }
 
 // rejectedBinary reports whether the binary with the given SHA-256 was

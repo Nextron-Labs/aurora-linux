@@ -15,16 +15,42 @@ import (
 // These tests run the job with a fake aurora-util and a fake systemctl.
 
 const fakeSystemctl = `#!/usr/bin/env bash
-# Fake systemctl. Restart number N is healthy unless $FAKE/crash.N exists;
-# then every "show" call reports one more automatic restart.
+# Fake systemctl. Generation N of the service (0 before the first restart) is
+# healthy unless $FAKE/crash.N exists; then every "show" call reports one more
+# automatic restart. $FAKE/refuse sets RefuseManualStop=yes, which makes
+# "restart" fail as systemd does; $FAKE/restart-fails makes "restart" fail;
+# $FAKE/policy sets Restart= (default always); with $FAKE/down.N generation N
+# has no process (MainPID 0, inactive). "kill" and "start" start the next
+# generation, as Restart=always would after a kill.
 set -euo pipefail
 echo "systemctl $*" >>"$FAKE/calls"
 n=$(cat "$FAKE/restarts" 2>/dev/null || echo 0)
-case "$1" in
-restart)
+next() {
 	n=$((n + 1))
 	echo "$n" >"$FAKE/restarts"
 	echo 0 >"$FAKE/shows"
+}
+case "$1" in
+restart)
+	if [[ -e "$FAKE/refuse" ]]; then
+		echo "Failed to restart aurora.service: Operation refused, unit aurora.service may be requested by dependency only" >&2
+		exit 1
+	fi
+	if [[ -e "$FAKE/restart-fails" ]]; then
+		echo "Job for aurora.service failed" >&2
+		exit 1
+	fi
+	next
+	;;
+kill)
+	if [[ -e "$FAKE/down.$n" ]]; then
+		echo "Failed to kill unit aurora.service: No main process to kill" >&2
+		exit 1
+	fi
+	next
+	;;
+start)
+	next
 	;;
 show)
 	shows=$(( $(cat "$FAKE/shows" 2>/dev/null || echo 0) + 1 ))
@@ -32,9 +58,11 @@ show)
 	restarts=0
 	if [[ -e "$FAKE/crash.$n" ]]; then restarts=$shows; fi
 	case "$3" in
-	MainPID) echo $((1000 + n)) ;;
+	MainPID) if [[ -e "$FAKE/down.$n" ]]; then echo 0; else echo $((1000 + n)); fi ;;
 	NRestarts) echo "$restarts" ;;
-	ActiveState) echo active ;;
+	ActiveState) if [[ -e "$FAKE/down.$n" ]]; then echo inactive; else echo active; fi ;;
+	RefuseManualStop) if [[ -e "$FAKE/refuse" ]]; then echo yes; else echo no; fi ;;
+	Restart) cat "$FAKE/policy" 2>/dev/null || echo always ;;
 	esac
 	;;
 esac
@@ -42,9 +70,9 @@ esac
 
 const fakeUtil = `#!/usr/bin/env bash
 # Fake aurora-util: exits with $FAKE/rc.<command>, 3 (nothing to install) by
-# default, and 0 for --rollback.
+# default, and 0 for --rollback and --clear-rejected.
 echo "aurora-util $* token=${GITHUB_TOKEN:-}" >>"$FAKE/calls"
-if [[ " $* " == *" --rollback "* ]]; then exit 0; fi
+if [[ " $* " == *" --rollback "* || " $* " == *" --clear-rejected "* ]]; then exit 0; fi
 exit "$(cat "$FAKE/rc.$1" 2>/dev/null || echo 3)"
 `
 
@@ -106,6 +134,8 @@ func newMaintenanceRun(t *testing.T) *maintenanceRun {
 			"GITHUB_TOKEN=",
 			"AURORA_MAINT_MAX_DELAY=0",
 			"AURORA_MAINT_SETTLE_SECONDS=0",
+			"AURORA_MAINT_POLL_SECONDS=1",
+			"AURORA_MAINT_RESTART_WAIT=2",
 			"AURORA_MAINT_LOCKFILE=" + filepath.Join(root, "maintenance.lock"),
 			"AURORA_MAINT_LOGFILE=" + filepath.Join(root, "maintenance.log"),
 		},
@@ -238,6 +268,11 @@ func TestMaintenanceJobRollsBackBinaryWhenRulesRollbackIsNotEnough(t *testing.T)
 	if !strings.Contains(logText, "rolled back the Sigma rules and the aurora binary") {
 		t.Fatalf("log:\n%s", logText)
 	}
+	// The binary was the cause: the rules are not kept from being installed
+	// again.
+	if !strings.Contains(calls, "aurora-util update-signatures --rules-dir") || !strings.Contains(calls, "--clear-rejected") {
+		t.Fatalf("rules rejection not cleared:\n%s", calls)
+	}
 }
 
 func TestMaintenanceJobFailedUpdateIsAFailure(t *testing.T) {
@@ -339,5 +374,142 @@ func TestMaintenanceJobWaitsForTheSettlePeriod(t *testing.T) {
 	}
 	if !strings.Contains(logText, "no restart in 2s") {
 		t.Fatalf("log:\n%s", logText)
+	}
+}
+
+func (m *maintenanceRun) pendingFile() string {
+	return filepath.Join(m.root, "state", "maintenance.pending")
+}
+
+// With RefuseManualStop=yes systemd refuses "systemctl restart": the job
+// restarts the service through SIGTERM and Restart=always instead, and an
+// update is not rolled back because of the refusal.
+func TestMaintenanceJobRestartsThroughKillWithRefuseManualStop(t *testing.T) {
+	t.Parallel()
+	m := newMaintenanceRun(t)
+	m.set("rc.update-signatures", "0")
+	m.set("refuse", "")
+	status, calls, logText := m.run()
+	if status != 0 {
+		t.Fatalf("exit status %d, want 0\n%s\n%s", status, logText, calls)
+	}
+	if strings.Contains(calls, "systemctl restart") || !strings.Contains(calls, "systemctl kill --kill-whom=main --signal=SIGTERM") {
+		t.Fatalf("not restarted through kill:\n%s", calls)
+	}
+	if strings.Contains(calls, "--rollback") || !strings.Contains(logText, "maintenance complete\n") {
+		t.Fatalf("calls:\n%s\nlog:\n%s", calls, logText)
+	}
+	// A crash loop after the kill is still rolled back.
+	m2 := newMaintenanceRun(t)
+	m2.set("rc.update-signatures", "0")
+	m2.set("refuse", "")
+	m2.set("crash.1", "")
+	status, calls, logText = m2.run()
+	if status != 1 || !strings.Contains(calls, "--rollback") || !strings.Contains(logText, "rolled back the Sigma rules") {
+		t.Fatalf("exit status %d\n%s\n%s", status, calls, logText)
+	}
+}
+
+// A restart that cannot be requested is no evidence against the update: no
+// rollback, and the next run checks the installed version.
+func TestMaintenanceJobDoesNotRollBackWhenRestartFails(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, file, content string }{
+		{"restart fails", "restart-fails", ""},
+		{"RefuseManualStop without Restart=always", "policy", "on-failure\n"},
+	} {
+		m := newMaintenanceRun(t)
+		m.set("rc.update-signatures", "0")
+		m.set(c.file, c.content)
+		if c.file == "policy" {
+			m.set("refuse", "")
+		}
+		status, calls, logText := m.run()
+		if status != 1 || strings.Contains(calls, "--rollback") || strings.Contains(calls, "systemctl kill") {
+			t.Fatalf("%s: exit status %d\n%s\n%s", c.name, status, calls, logText)
+		}
+		if !strings.Contains(logText, "the next run checks it") {
+			t.Fatalf("%s: log:\n%s", c.name, logText)
+		}
+		if data, err := os.ReadFile(m.pendingFile()); err != nil || strings.TrimSpace(string(data)) != "rules" {
+			t.Fatalf("%s: pending file %q, %v", c.name, data, err)
+		}
+	}
+}
+
+// A run killed before its check leaves the pending file: the next run restarts
+// and checks what was installed even though nothing new is available.
+func TestMaintenanceJobChecksWhatAnInterruptedRunInstalled(t *testing.T) {
+	t.Parallel()
+	m := newMaintenanceRun(t)
+	if err := os.MkdirAll(filepath.Dir(m.pendingFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.pendingFile(), []byte("rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, calls, logText := m.run()
+	if status != 0 || countLines(calls, "systemctl restart") != 1 || !strings.Contains(logText, "did not finish checking them") {
+		t.Fatalf("exit status %d\n%s\n%s", status, calls, logText)
+	}
+	if _, err := os.Stat(m.pendingFile()); !os.IsNotExist(err) {
+		t.Fatalf("pending file left after a successful check: %v", err)
+	}
+
+	// After a reboot the untested rules crash-loop: the service is not
+	// healthy before the run, and they are still rolled back.
+	m = newMaintenanceRun(t)
+	if err := os.MkdirAll(filepath.Dir(m.pendingFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.pendingFile(), []byte("rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.set("crash.0", "")
+	m.set("crash.1", "")
+	status, calls, logText = m.run()
+	if status != 1 || !strings.Contains(calls, "update-signatures --rules-dir") || !strings.Contains(calls, "--rollback") ||
+		!strings.Contains(logText, "rolled back the Sigma rules") {
+		t.Fatalf("exit status %d\n%s\n%s", status, calls, logText)
+	}
+}
+
+// A service that did not run steadily before the update: its failure is not
+// the update's, so nothing is rolled back.
+func TestMaintenanceJobDoesNotRollBackWhenServiceWasDownBefore(t *testing.T) {
+	t.Parallel()
+	m := newMaintenanceRun(t)
+	m.set("rc.update-signatures", "0")
+	m.set("crash.0", "")
+	m.set("crash.1", "")
+	status, calls, logText := m.run()
+	if status != 1 || strings.Contains(calls, "--rollback") || !strings.Contains(logText, "did not run steadily before the update either") {
+		t.Fatalf("exit status %d\n%s\n%s", status, calls, logText)
+	}
+}
+
+// Nights with nothing to install still report a service that does not run.
+func TestMaintenanceJobAlertsWhenNothingToInstallAndServiceIsDown(t *testing.T) {
+	t.Parallel()
+	m := newMaintenanceRun(t)
+	m.set("crash.0", "")
+	status, calls, logText := m.run()
+	if status != 1 || strings.Contains(calls, "systemctl restart") || strings.Contains(logText, "maintenance complete") ||
+		!strings.Contains(logText, "is not running steadily; nothing new was installed") || !strings.Contains(calls, "logger -t aurora-maintenance") {
+		t.Fatalf("exit status %d\n%s\n%s", status, calls, logText)
+	}
+}
+
+// With RefuseManualStop=yes and no main process to kill, a stopped service is
+// started instead.
+func TestMaintenanceJobStartsAStoppedServiceWithRefuseManualStop(t *testing.T) {
+	t.Parallel()
+	m := newMaintenanceRun(t)
+	m.set("rc.update-signatures", "0")
+	m.set("refuse", "")
+	m.set("down.0", "")
+	status, calls, logText := m.run()
+	if status != 0 || strings.Contains(calls, "systemctl kill") || !strings.Contains(calls, "systemctl start") {
+		t.Fatalf("exit status %d\n%s\n%s", status, calls, logText)
 	}
 }

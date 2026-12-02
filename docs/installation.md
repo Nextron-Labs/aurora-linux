@@ -163,6 +163,8 @@ sudo /opt/aurora-linux/aurora-util upgrade-aurora --rollback
 sudo systemctl restart aurora
 ```
 
+`--clear-rejected` forgets the release the last `--rollback` removed, so that the next run installs it again.
+
 With `--detailed-exit-code`, a command that installed nothing (current, or rolled back before) exits with status 3 instead of 0. Errors exit with 1.
 
 ## Scheduled maintenance
@@ -180,11 +182,20 @@ The job lives in `/etc/cron.d/aurora-maintenance` and runs `/opt/aurora-linux/bi
 1. waits a random delay of up to 30 minutes, so that hosts behind one address don't all query GitHub at the same minute. Then, if another run is active (a second cron line, a manual run), it waits for it to finish
 2. reads `GITHUB_TOKEN` from `/opt/aurora-linux/config/aurora.env` (if it is not set already) and passes it to `aurora-util`. Unauthenticated, GitHub allows 60 API requests per hour per address; a run that finds nothing new makes one per command
 3. runs `aurora-util update-signatures` and, if enabled, `upgrade-aurora`
-4. if neither installed anything, ends without restarting Aurora
+4. if neither installed anything, ends without restarting Aurora. It still checks that the service runs, and reports it if it doesn't
 5. otherwise restarts the service and checks that it keeps running: still active, with the same main PID and no automatic restart, for 30 seconds. The service has `Type=simple`, so `systemctl restart` and `systemctl is-active` succeed as soon as the process is started, before Aurora has loaded its rules
-6. if the service does not keep running, it restores the previous rules and restarts the service; if that doesn't help either, it also restores the previous binary. `aurora-util` does not install the version it rolled back again (see [Backups and rollback](#backups-and-rollback))
+6. if the service does not keep running, it restores the previous rules and restarts the service; if that doesn't help either, it also restores the previous binary. `aurora-util` does not install the version it rolled back again (see [Backups and rollback](#backups-and-rollback)). If restoring the binary is what helped, the new rules are not blamed: the next run installs them again
 
-A run that fails, rolls back or cannot update exits with status 1 and also logs the error to syslog (tag `aurora-maintenance`). Only a successful run logs `maintenance complete`.
+The job does not roll back in two cases, because the update is not what failed:
+
+- The service could not be restarted at all. The new version stays installed, and the next run restarts and checks it.
+- The service was not running steadily before the update either.
+
+With `RefuseManualStop=yes` in the unit (see [Anti-tamper](anti-tamper.md)), systemd refuses `systemctl restart`. The job then sends Aurora SIGTERM and lets `Restart=always` start it again; Aurora reports that SIGTERM as a medium tamper alert. Without `Restart=always`, the job can't restart Aurora and asks you to.
+
+If a run is interrupted after installing something but before its check (a reboot, the job killed), the next run restarts the service and checks that version, even if nothing new is available.
+
+A run that fails, rolls back or cannot update exits with status 1 and also logs the error to syslog (tag `aurora-maintenance`). Only a successful run logs `maintenance complete`. The lock file that keeps runs apart is `/run/aurora-maintenance.lock`.
 
 | Installer option | Variable | Default |
 |---|---|---|

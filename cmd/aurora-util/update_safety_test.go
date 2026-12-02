@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // sigmaRule returns a Sigma rule that Aurora's loader accepts.
@@ -592,5 +594,98 @@ func TestGuardRuleLoadRecoversPanic(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "crashed: index out of range") {
 		t.Fatalf("guardRuleLoad() error = %v", err)
+	}
+}
+
+// --clear-rejected forgets a rolled-back release: the maintenance job uses it
+// when the binary, not the rules, turned out to be the cause.
+func TestUpdateSignaturesClearRejected(t *testing.T) {
+	t.Parallel()
+	f, srv := newFakeReleases(t)
+	rulesDir, backupDir := sigmaLayout(t)
+	opts := sigOpts(srv, rulesDir)
+
+	f.setSigma("r1", map[string]string{"rules/linux/a.yml": sigmaRule("a")})
+	mustUpdateSignatures(t, opts, outcomeInstalled)
+	f.setSigma("r2", map[string]string{"rules/linux/b.yml": sigmaRule("b")})
+	mustUpdateSignatures(t, opts, outcomeInstalled)
+	rollback := opts
+	rollback.Rollback = true
+	mustUpdateSignatures(t, rollback, outcomeRolledBack)
+	mustUpdateSignatures(t, opts, outcomeUnchanged)
+
+	clear := opts
+	clear.ClearRejected = true
+	mustUpdateSignatures(t, clear, outcomeCleared)
+	if _, err := os.Stat(filepath.Join(backupDir, rulesBackupPrefix(rulesDir)+rejectedSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("rejection marker still there: %v", err)
+	}
+	mustUpdateSignatures(t, opts, outcomeInstalled)
+	if got := dirNames(t, rulesDir); len(got) != 1 || got[0] != "b.yml" {
+		t.Fatalf("rules dir = %v, want r2's rules", got)
+	}
+	// Nothing to forget: not an error.
+	mustUpdateSignatures(t, clear, outcomeCleared)
+}
+
+// If the new rules cannot be moved into place and the old ones cannot be
+// moved back either, the backup holding the old rules is kept.
+// Not parallel: it replaces renameDir.
+func TestInstallRulesKeepsBackupWhenRestoreFails(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "rules")
+	targetDir := filepath.Join(parent, "linux")
+	backupDir := filepath.Join(root, "backup")
+	source := filepath.Join(root, "new")
+	for _, d := range []string{targetDir, source} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(targetDir, "old.yml"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "new.yml"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The old rules have moved to the backup; then both the rename of the
+	// new rules into place and the move back of the old ones fail.
+	sourcePath := filepath.Join(parent, sourceFileName)
+	t.Cleanup(func() { renameDir = os.Rename })
+	renameDir = func(string, string) error { return errors.New("injected rename failure") }
+	_, err := installRulesWithBackup(source, targetDir, sourcePath, backupDir)
+	if err == nil || !strings.Contains(err.Error(), "restoring the old rules also failed") {
+		t.Fatalf("err = %v", err)
+	}
+	backups, lerr := listBackups(backupDir, rulesBackupPrefix(targetDir))
+	if lerr != nil || len(backups) != 1 {
+		t.Fatalf("backups = %v, %v", backups, lerr)
+	}
+	if got := readFileString(t, filepath.Join(backups[0], "linux", "old.yml")); got != "old" {
+		t.Fatalf("old rules not kept in the backup: %q", got)
+	}
+}
+
+// Staging and set-aside directories left by a killed run are removed once
+// they are old; a fresh one may belong to a run in progress.
+func TestRemoveStaleWorkDirs(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	target := filepath.Join(root, "linux")
+	old := time.Now().Add(-2 * staleWorkDirAge)
+	for _, name := range []string{"linux.new.20260101T000000Z", "linux.rollback.20260101T000000Z", "linux.new.fresh", "other"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if name != "linux.new.fresh" {
+			if err := os.Chtimes(filepath.Join(root, name), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	removeStaleWorkDirs(target)
+	got := dirNames(t, root)
+	if strings.Join(got, ",") != "linux.new.fresh,other" {
+		t.Fatalf("left %v", got)
 	}
 }

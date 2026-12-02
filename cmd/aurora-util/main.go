@@ -46,6 +46,8 @@ const (
 	outcomeDryRun
 	// outcomeRolledBack: --rollback restored the previous version.
 	outcomeRolledBack
+	// outcomeCleared: --clear-rejected forgot the rolled-back version.
+	outcomeCleared
 )
 
 var version = "dev"
@@ -104,6 +106,9 @@ type maintenanceOptions struct {
 	Force bool
 	// Rollback restores the newest backup instead of installing a release.
 	Rollback bool
+	// ClearRejected forgets the version the last rollback removed, so that
+	// it is installed again, instead of installing a release.
+	ClearRejected bool
 	// DetailedExitCode makes a run that installed nothing exit with
 	// exitUnchanged.
 	DetailedExitCode bool
@@ -116,6 +121,8 @@ func addMaintenanceFlags(cmd *cobra.Command, opts *maintenanceOptions, what, bac
 	cmd.Flags().IntVar(&opts.KeepBackups, "keep-backups", defaultKeepBackups, "Number of backups of the "+what+" to keep")
 	cmd.Flags().BoolVar(&opts.Force, "force", false, "Install the release even if it is installed already or was rolled back")
 	cmd.Flags().BoolVar(&opts.Rollback, "rollback", false, "Restore the newest backup of the "+what+" instead of installing a release, and do not install the replaced version again without --force")
+	cmd.Flags().BoolVar(&opts.ClearRejected, "clear-rejected", false, "Forget the version of the "+what+" that the last --rollback removed, so that the next run installs it again, and exit")
+	cmd.MarkFlagsMutuallyExclusive("rollback", "clear-rejected")
 	cmd.Flags().BoolVar(&opts.DetailedExitCode, "detailed-exit-code", false, fmt.Sprintf("Exit with status %d instead of 0 when nothing was installed because the installed version is current or was rolled back", exitUnchanged))
 }
 
@@ -275,6 +282,9 @@ func runUpdateSignatures(ctx context.Context, opts signaturesOptions) (updateOut
 	sourcePath := signatureSourcePath(rulesDir)
 	prefix := rulesBackupPrefix(rulesDir)
 
+	if opts.ClearRejected {
+		return clearRejected(backupDir, prefix, opts.DryRun)
+	}
 	if opts.Rollback {
 		if opts.DryRun {
 			fmt.Printf("[dry-run] Would restore the newest backup of %s from %s\n", rulesDir, backupDir)
@@ -395,6 +405,9 @@ func runUpgradeAurora(ctx context.Context, opts upgradeOptions) (updateOutcome, 
 	}
 	prefix := binaryBackupPrefix(installPath)
 
+	if opts.ClearRejected {
+		return clearRejected(backupDir, prefix, opts.DryRun)
+	}
 	if opts.Rollback {
 		if opts.DryRun {
 			fmt.Printf("[dry-run] Would restore the newest backup of %s from %s\n", installPath, backupDir)
@@ -1107,6 +1120,13 @@ func copyFile(sourcePath, destinationPath string, mode os.FileMode) error {
 	if _, err := io.Copy(destination, source); err != nil {
 		_ = destination.Close()
 		return fmt.Errorf("copying %q to %q: %w", sourcePath, destinationPath, err)
+	}
+	// On disk before the rename that installs it: after a power loss, a
+	// file system such as XFS can otherwise leave an empty binary or rule
+	// behind the new name.
+	if err := destination.Sync(); err != nil {
+		_ = destination.Close()
+		return fmt.Errorf("writing %q to disk: %w", destinationPath, err)
 	}
 	if err := destination.Close(); err != nil {
 		return fmt.Errorf("closing destination file %q: %w", destinationPath, err)

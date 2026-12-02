@@ -170,13 +170,21 @@ UTIL="${INSTALL_ROOT}/aurora-util"
 RULES_DIR="${AURORA_MAINT_RULES_DIR:-${INSTALL_ROOT}/sigma-rules/rules/linux}"
 BINARY="${INSTALL_ROOT}/aurora"
 ENV_FILE="${AURORA_MAINT_ENV_FILE:-${INSTALL_ROOT}/config/aurora.env}"
-LOCKFILE="${AURORA_MAINT_LOCKFILE:-/var/lock/aurora-maintenance.lock}"
+# In /run, not the world-writable /run/lock: there any user could hold the
+# lock and make every run wait and fail.
+LOCKFILE="${AURORA_MAINT_LOCKFILE:-/run/aurora-maintenance.lock}"
+# What a run installed but has not verified yet. A run killed before its
+# check (reboot, OOM) leaves it, and the next run checks that version.
+PENDING_FILE="${AURORA_MAINT_PENDING_FILE:-${INSTALL_ROOT}/state/maintenance.pending}"
 LOGFILE="${AURORA_MAINT_LOGFILE:-/var/log/aurora-linux/maintenance.log}"
 UPGRADE_BINARY="${AURORA_MAINT_UPGRADE_BINARY:-${DEFAULT_UPGRADE_BINARY}}"
 MAX_DELAY="${AURORA_MAINT_MAX_DELAY:-${DEFAULT_MAX_DELAY}}"
 SETTLE_SECONDS="${AURORA_MAINT_SETTLE_SECONDS:-${DEFAULT_SETTLE_SECONDS}}"
 KEEP_BACKUPS="${AURORA_MAINT_KEEP_BACKUPS:-${DEFAULT_KEEP_BACKUPS}}"
-POLL_SECONDS=2
+POLL_SECONDS="${AURORA_MAINT_POLL_SECONDS:-2}"
+# How long a service restarted by SIGTERM (RefuseManualStop=yes) may take to
+# come back: RestartSec plus its start.
+RESTART_WAIT="${AURORA_MAINT_RESTART_WAIT:-60}"
 # aurora-util exits with this status when there was nothing to install.
 EXIT_UNCHANGED=3
 
@@ -195,12 +203,16 @@ alert() {
 
 log "===== maintenance start ====="
 
-for setting in MAX_DELAY SETTLE_SECONDS KEEP_BACKUPS; do
+for setting in MAX_DELAY SETTLE_SECONDS KEEP_BACKUPS POLL_SECONDS RESTART_WAIT; do
 	if [[ ! "${!setting}" =~ ^[0-9]+$ ]]; then
 		alert "${setting} must be a number of seconds or backups, got '${!setting}'"
 		exit 1
 	fi
 done
+if (( POLL_SECONDS < 1 )); then
+	alert "POLL_SECONDS must be at least 1, got ${POLL_SECONDS}"
+	exit 1
+fi
 
 # The delay comes before the lock: a run that sleeps must not hold it, or a
 # second cron line (a weekly binary upgrade) would find it taken.
@@ -212,7 +224,9 @@ fi
 
 # Wait for a run that is active (the other cron line, or a manual run).
 if command -v flock >/dev/null 2>&1; then
-	exec 9>"${LOCKFILE}"
+	# Not readable by other users: an open file is enough to flock it.
+	(umask 077 && : >>"${LOCKFILE}")
+	exec 9>>"${LOCKFILE}"
 	if ! flock -n 9; then
 		log "another maintenance run is active; waiting for it"
 		if ! flock -w 1800 9; then
@@ -262,17 +276,86 @@ unit_prop() {
 	systemctl show -p "$1" --value "${UNIT}" 2>/dev/null || true
 }
 
+# service_healthy reports whether the service runs steadily: active, with the
+# same main PID and restart count in two samples POLL_SECONDS apart.
+service_healthy() {
+	local state pid restarts
+	state="$(unit_prop ActiveState)"
+	pid="$(unit_prop MainPID)"
+	restarts="$(unit_prop NRestarts)"
+	if [[ "${state}" != "active" || -z "${pid}" || "${pid}" == "0" ]]; then
+		return 1
+	fi
+	sleep "${POLL_SECONDS}"
+	[[ "$(unit_prop ActiveState)" == "active" && "$(unit_prop MainPID)" == "${pid}" && "$(unit_prop NRestarts)" == "${restarts}" ]]
+}
+
+# restart_service restarts the service. It returns 2 if the restart could not
+# be requested, and 1 if the service did not come back.
+#
+# With RefuseManualStop=yes systemd refuses "systemctl restart", which
+# includes a stop job. The main process is then sent SIGTERM, and the unit's
+# Restart=always starts it again. Aurora reports that SIGTERM as a medium
+# tamper alert.
+restart_service() {
+	local policy old_pid pid waited=0
+	if [[ "$(unit_prop RefuseManualStop)" != "yes" ]]; then
+		log "restarting ${UNIT}"
+		if ! systemctl restart "${UNIT}"; then
+			alert "systemctl restart ${UNIT} failed"
+			return 2
+		fi
+		return 0
+	fi
+	policy="$(unit_prop Restart)"
+	if [[ "${policy}" != "always" ]]; then
+		alert "${UNIT} has RefuseManualStop=yes and Restart=${policy:-?}: it cannot be restarted without stopping it; restart it by hand"
+		return 2
+	fi
+	old_pid="$(unit_prop MainPID)"
+	if [[ -n "${old_pid}" && "${old_pid}" != "0" ]]; then
+		log "restarting ${UNIT} by SIGTERM and Restart=always (RefuseManualStop=yes refuses systemctl restart)"
+		if ! systemctl kill --kill-whom=main --signal=SIGTERM "${UNIT}"; then
+			alert "systemctl kill ${UNIT} failed"
+			return 2
+		fi
+	elif [[ "$(unit_prop ActiveState)" == "activating" ]]; then
+		# Between two automatic starts (a crash loop): systemd starts it
+		# again by itself.
+		log "${UNIT} has no main process; waiting for systemd to start it again"
+	else
+		log "starting ${UNIT}"
+		if ! systemctl start "${UNIT}"; then
+			alert "systemctl start ${UNIT} failed"
+			return 2
+		fi
+	fi
+	while :; do
+		pid="$(unit_prop MainPID)"
+		if [[ -n "${pid}" && "${pid}" != "0" && "${pid}" != "${old_pid}" ]]; then
+			return 0
+		fi
+		if (( waited >= RESTART_WAIT )); then
+			alert "${UNIT} did not start again within ${RESTART_WAIT}s of the SIGTERM"
+			return 1
+		fi
+		sleep 1
+		waited=$(( waited + 1 ))
+	done
+}
+
 # restart_and_verify restarts the service and checks that it keeps running:
 # still active, with the same main PID and no automatic restart, for
 # SETTLE_SECONDS. With Type=simple, "systemctl restart" and "is-active" succeed
 # as soon as the process is forked, before Aurora loaded its rules or attached
-# its eBPF programs, so they prove nothing on their own.
+# its eBPF programs, so they prove nothing on their own. It returns 2 if the
+# restart could not be requested (no evidence against what was installed),
+# 1 if the service does not keep running.
 restart_and_verify() {
-	local pid restarts state cur_pid cur_restarts waited=0
-	log "restarting ${UNIT}"
-	if ! systemctl restart "${UNIT}"; then
-		alert "systemctl restart ${UNIT} failed"
-		return 1
+	local pid restarts state cur_pid cur_restarts waited=0 rc=0
+	restart_service || rc=$?
+	if (( rc != 0 )); then
+		return "${rc}"
 	fi
 	pid="$(unit_prop MainPID)"
 	restarts="$(unit_prop NRestarts)"
@@ -332,16 +415,44 @@ rollback() {
 	fi
 }
 
-log "service ${UNIT} before maintenance: $(unit_prop ActiveState)"
+# mark_pending records what this run installed before it restarts the
+# service; clear_pending once the result is known.
+mark_pending() {
+	local what=""
+	if (( rules_changed )); then what="rules"; fi
+	if (( binary_changed )); then what="${what:+${what} }binary"; fi
+	mkdir -p "$(dirname "${PENDING_FILE}")"
+	printf '%s\n' "${what}" >"${PENDING_FILE}"
+}
+clear_pending() { rm -f "${PENDING_FILE}"; }
 
 failed=0
 rules_changed=0
 binary_changed=0
+had_pending=0
+if [[ -s "${PENDING_FILE}" ]]; then
+	pending="$(cat "${PENDING_FILE}")"
+	had_pending=1
+	if [[ " ${pending} " == *" rules "* ]]; then rules_changed=1; fi
+	if [[ " ${pending} " == *" binary "* ]]; then binary_changed=1; fi
+	log "an earlier run installed new ${pending} but did not finish checking them; checking them now"
+fi
+
+healthy_before=0
+if service_healthy; then
+	healthy_before=1
+	log "service ${UNIT} before maintenance: running"
+else
+	log "service ${UNIT} before maintenance: not running steadily (ActiveState=$(unit_prop ActiveState))"
+fi
 
 rc=0
 update "Sigma rules" "${rules_args[@]}" || rc=$?
 case "${rc}" in
-0) rules_changed=1 ;;
+0)
+	rules_changed=1
+	mark_pending
+	;;
 "${EXIT_UNCHANGED}") ;;
 *) failed=1 ;;
 esac
@@ -350,13 +461,20 @@ if [[ "${UPGRADE_BINARY}" == "1" ]]; then
 	rc=0
 	update "aurora binary" "${binary_args[@]}" || rc=$?
 	case "${rc}" in
-	0) binary_changed=1 ;;
+	0)
+		binary_changed=1
+		mark_pending
+		;;
 	"${EXIT_UNCHANGED}") ;;
 	*) failed=1 ;;
 	esac
 fi
 
 if (( rules_changed == 0 && binary_changed == 0 )); then
+	if (( ! healthy_before )); then
+		alert "${UNIT} is not running steadily; nothing new was installed (see systemctl status ${UNIT} and journalctl -u ${UNIT})"
+		exit 1
+	fi
 	if (( failed )); then
 		alert "maintenance failed; nothing new was installed and ${UNIT} was not restarted"
 		exit 1
@@ -365,7 +483,10 @@ if (( rules_changed == 0 && binary_changed == 0 )); then
 	exit 0
 fi
 
-if restart_and_verify; then
+rc=0
+restart_and_verify || rc=$?
+if (( rc == 0 )); then
+	clear_pending
 	if (( failed )); then
 		alert "maintenance partly failed (see above); what was installed runs"
 		exit 1
@@ -373,26 +494,61 @@ if restart_and_verify; then
 	log "maintenance complete"
 	exit 0
 fi
+if (( rc == 2 )); then
+	alert "${UNIT} could not be restarted, so the new version is installed but not checked; the next run checks it"
+	exit 1
+fi
+if (( ! healthy_before && ! had_pending )); then
+	# The failure is older than the update: rolling back would only reject
+	# a release that may be fine.
+	clear_pending
+	alert "${UNIT} does not keep running, but it did not run steadily before the update either; not rolling back. It needs attention"
+	exit 1
+fi
 
 # The service does not keep running: restore the previous rules first, then
 # the previous binary, until it does. aurora-util does not install a version
 # it rolled back again unless it is run with --force.
 alert "${UNIT} does not keep running after the update; rolling back"
 rolled_back=""
+rules_rolled_back=0
 if (( rules_changed )) && rollback "Sigma rules" "${rules_args[@]}"; then
 	rolled_back="the Sigma rules"
-	if restart_and_verify; then
+	rules_rolled_back=1
+	rc=0
+	restart_and_verify || rc=$?
+	if (( rc == 0 )); then
+		clear_pending
 		alert "rolled back ${rolled_back}; ${UNIT} runs the previous version. See ${LOGFILE} and the service log"
+		exit 1
+	fi
+	if (( rc == 2 )); then
+		alert "rolled back ${rolled_back}, but ${UNIT} could not be restarted; the next run checks it"
 		exit 1
 	fi
 fi
 if (( binary_changed )) && rollback "aurora binary" "${binary_args[@]}"; then
 	rolled_back="${rolled_back:+${rolled_back} and }the aurora binary"
-	if restart_and_verify; then
+	rc=0
+	restart_and_verify || rc=$?
+	if (( rc == 0 )); then
+		clear_pending
+		if (( rules_rolled_back )); then
+			# The binary was the cause: the new rules may be fine. Let the
+			# next run install them again (with the previous binary).
+			if "${UTIL}" "${rules_args[@]}" --clear-rejected; then
+				log "the new Sigma rules are not blamed; the next run installs them again"
+			fi
+		fi
 		alert "rolled back ${rolled_back}; ${UNIT} runs the previous version. See ${LOGFILE} and the service log"
 		exit 1
 	fi
+	if (( rc == 2 )); then
+		alert "rolled back ${rolled_back}, but ${UNIT} could not be restarted; the next run checks it"
+		exit 1
+	fi
 fi
+clear_pending
 alert "${UNIT} does not keep running (rolled back: ${rolled_back:-nothing}); it needs attention"
 exit 1
 EOF
