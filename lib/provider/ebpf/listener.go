@@ -716,7 +716,10 @@ func (l *Listener) parseExecEventDetails(data []byte) (*ebpfEvent, *execDetails,
 		parentImage, parentCmdline,
 	)
 
-	// Store in correlator for future parent lookups
+	// Store in correlator for future parent lookups. This is the only store:
+	// it happens before the event is handed on, so the next exec record (a
+	// fast child) finds it, and also for events the agent then drops
+	// (--process-exclude), whose children still need their parent.
 	if l.correlator != nil {
 		l.correlator.Store(pid, &enrichment.ProcessInfo{
 			PID:              pid,

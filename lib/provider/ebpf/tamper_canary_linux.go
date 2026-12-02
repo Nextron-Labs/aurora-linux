@@ -3,30 +3,33 @@
 package ebpf
 
 import (
-	"net"
-	"os"
+	"errors"
+	"fmt"
 	"os/exec"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-func canaryActions(nonce string) {
+func canarySysinfo() error {
 	var si unix.Sysinfo_t
-	_ = unix.Sysinfo(&si)
+	return unix.Sysinfo(&si)
+}
 
-	name := os.TempDir() + "/.aurora-canary-" + nonce
-	// O_EXCL|O_NOFOLLOW: /tmp is world-writable and the (random) name is
-	// visible in argv, so never follow a planted symlink as root.
-	if f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_NOFOLLOW, 0o600); err == nil {
-		f.Close()
-		os.Remove(name)
+// canaryConnect starts a TCP connection to 127.0.0.1:canaryNetPort. The
+// sensor reports the attempt itself (SYN sent), so a refused or still pending
+// connection counts as done; only errors raised before that are failures.
+func canaryConnect() error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("socket: %w", err)
 	}
-
-	if c, err := net.DialTimeout("tcp", "127.0.0.1:"+canaryNetPort, 300*time.Millisecond); err == nil {
-		c.Close()
+	defer func() { _ = unix.Close(fd) }()
+	err = unix.Connect(fd, &unix.SockaddrInet4{Port: canaryNetPort, Addr: [4]byte{127, 0, 0, 1}})
+	if err == nil || errors.Is(err, unix.EINPROGRESS) || errors.Is(err, unix.ECONNREFUSED) {
+		return nil
 	}
+	return err
 }
 
 // setPdeathsig makes the kernel kill the canary child if Aurora dies.

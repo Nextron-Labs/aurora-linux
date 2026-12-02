@@ -53,6 +53,20 @@ builds as part of the Aurora module.
   was unsupported or broken. It has one entry per file counted in `Failed` or
   `Unsupported`, sorted by path. Upstream only reports the counts.
   (`ruleset.go`)
+- **A broken rule file is skipped, never fatal.** A detection identifier
+  without a value (`selection:` with nothing under it), an empty `-` item in
+  a selection list, and `all of them` or `1 of them` in a rule without
+  identifiers are load errors. Upstream panicked on the first two while
+  building the error message or reflecting on `nil`, and `all of them` without
+  identifiers was an empty conjunction that matched every event. A `*yml`
+  file that cannot be read (a dangling symlink, a directory named `x.yml`)
+  and a directory below a root that cannot be listed are entries in `Skipped`,
+  counted in `Failed`. Upstream stopped loading all rules on the first one, or
+  panicked when `filepath.Walk` passed a nil `FileInfo`. A root that cannot be
+  read is still an error. A panic while parsing one rule, in the parser or in
+  the condition lexer's goroutine, skips that rule with an "internal error"
+  reason. (`errors.go`, `ident.go`, `tree.go`, `rule.go`, `ruleset.go`,
+  `lexer.go`, `parser.go`)
 - **`Tree.Fields`, `Tree.CanMatch`, `Tree.MissingFields`.** Static analysis of
   a rule against the fields an event source can emit. `CanMatch(known)` is
   false if the rule needs a field `known` rejects: a selection needs all its
@@ -73,9 +87,25 @@ builds as part of the Aurora module.
   a pattern such as `ab*ba` no longer matches `aba`, because its prefix and
   suffix cannot overlap. The glob library (gobwas) checks them separately and
   says it does. (`pattern.go`)
+- **Literal prefilter: `Tree.RequiredAtoms` and `LiteralSet`.**
+  `RequiredAtoms` derives from a rule a necessary condition for it to match,
+  as clauses of literals ("atoms") that must occur in a field or in a keyword
+  value: every `|contains`, equals, `startswith` or `endswith` value and every
+  plain-text run of a wildcard value occurs in the value it matches. Regexes,
+  CIDR networks, numbers, glob ranges and alternatives, and anything under a
+  `not` add no condition; with whitespace collapsing, neither do literals with
+  whitespace. `GlobPattern` keeps the plain-text runs of its pattern for this
+  (`globLiterals`, which reads the pattern as the gobwas lexer does).
+  `LiteralSet` is an Aho-Corasick automaton that reports which of many
+  literals occur in a value, with the matchers' ASCII-only case folding, in
+  one pass. Aurora's Sigma consumer uses both to skip rules that cannot match
+  an event, so a field value is scanned once per event instead of once per
+  rule and pattern. Matching itself is unchanged. (`prefilter.go`,
+  `pattern.go`)
 - **Tests:** `load_test.go`, `not_test.go`, `skipped_test.go`,
-  `possible_test.go` and `fast_matchers_test.go` are new and cover the changes
-  above; `modifiers_test.go` is new. In `ident_test.go`, the case that
-  tested `/.../` regex keywords now tests them as plain values.
+  `possible_test.go`, `fast_matchers_test.go` and `prefilter_test.go` are new
+  and cover the changes above; `modifiers_test.go` is new. In
+  `ident_test.go`, the case that tested `/.../` regex keywords now tests them
+  as plain values.
   `parser_test.go` and `tree_test.go` only have comments reformatted by gofmt,
   as do a few comments in `pattern.go`.

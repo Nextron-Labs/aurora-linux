@@ -80,7 +80,8 @@ func main() {
 	flags.StringVar(&params.UDPTarget, "udp-target", "", "Send logs to this UDP address (host:port)")
 	flags.BoolVar(&params.JSONOutput, "json", false, "Enable JSON output format")
 	flags.IntVar(&params.RingBufSizePages, "ringbuf-size", params.RingBufSizePages, "Ring buffer size in pages (must be power of 2; currently informational)")
-	flags.IntVar(&params.CorrelationCacheSize, "correlation-cache", params.CorrelationCacheSize, "LRU cache size for parent process correlation")
+	flags.IntVar(&params.CorrelationCacheSize, "correlation-cache", params.CorrelationCacheSize, "Maximum entries in the parent process cache")
+	flags.IntVar(&params.CorrelationCacheMB, "correlation-cache-mb", params.CorrelationCacheMB, "Memory budget of the parent process cache in MiB (least recently used entries are evicted beyond it)")
 	flags.Float64Var(&params.ThrottleRate, "throttle-rate", params.ThrottleRate, "Max Sigma matches per rule per second")
 	flags.IntVar(&params.ThrottleBurst, "throttle-burst", params.ThrottleBurst, "Burst size for per-rule throttle")
 	flags.StringVar(&params.MinLevel, "min-level", params.MinLevel, "Minimum Sigma rule level to load (info, low, medium, high, critical)")
@@ -162,6 +163,8 @@ func applyCLIOverrides(set *pflag.FlagSet, dst *agent.Parameters, cli agent.Para
 			dst.RingBufSizePages = cli.RingBufSizePages
 		case "correlation-cache":
 			dst.CorrelationCacheSize = cli.CorrelationCacheSize
+		case "correlation-cache-mb":
+			dst.CorrelationCacheMB = cli.CorrelationCacheMB
 		case "throttle-rate":
 			dst.ThrottleRate = cli.ThrottleRate
 		case "throttle-burst":

@@ -51,7 +51,7 @@ aurora-linux/
 │       ├── config.go            YAML config file (--config)
 │       ├── validate.go          Startup parameter validation (user-facing errors)
 │       ├── output_format.go     syslog/json format resolution
-│       ├── output_sinks.go      log file, TCP and UDP sinks
+│       ├── output_sinks.go      log file sink; queued, non-blocking TCP and UDP sinks
 │       └── tamper.go            Anti-tamper: alerts, canary loop, event-loss checks
 ├── cmd/aurora-util/             update-signatures, upgrade-aurora, collect-profile
 ├── lib/
@@ -84,6 +84,7 @@ aurora-linux/
 │   ├── dnscache/                DNS responses → IP→hostname cache for DestinationHostname
 │   ├── distributor/             Event routing + enrichment dispatch (+ replay pipeline tests)
 │   ├── enrichment/              DataFieldsMap, EventEnricher, LRU process correlator
+│   ├── sizedlru/                LRU cache bounded by entries and memory (correlator, identity cache)
 │   ├── consumer/
 │   │   ├── sigma/               Sigma rule loading, logsource routing, matching, throttling, match evidence
 │   │   └── ioc/                 Filename and C2 IOC matching
@@ -155,8 +156,10 @@ The anti-tamper sensors use their own ring buffer; their alerts are logged by
    all consumers.
 5. **SigmaConsumer** routes the event to the rules whose logsource fits
    (category from the Event ID, service from `Services()`), wraps it in a
-   `sigmaEventWrapper` (which implements `Select(key)` and `Keywords()`) and
-   evaluates those rules. On match, it logs the alert with match evidence.
+   `sigmaEventWrapper` (which implements `Select(key)` and `Keywords()`),
+   skips the rules whose required literals the event lacks (literal
+   prefilter, below) and evaluates the rest. On match, it logs the alert with
+   match evidence.
    **IOC consumer** checks the same event against the IOC lists.
 
 ---
@@ -179,7 +182,13 @@ Every event in the pipeline implements this. The `enrichment.DataFields`
 embedding gives access to `Value("Image")`, `Value("CommandLine")`, etc.
 Events may also implement `sigma.ServiceProvider` (`Services() []string`, used
 for logsource routing) and `sigma.KeywordProvider` (narrows keyword matching,
-e.g. to a syslog line's message).
+e.g. to a syslog line's message). eBPF events offer one text each: a process's
+`CommandLine` (not `ParentCommandLine`), a created file's `TargetFilename`,
+nothing for network and BPF events, and an auditd-style record's own fields
+(EXECVE and PATH records leave out the SYSCALL fields they carry for context,
+`syscallContextFields`). Rules with neither logsource service nor category
+skip auditd-style records, whose EXECVE repeats the process event's command
+line.
 
 ### provider.EventProvider (lib/provider/provider.go)
 
@@ -332,7 +341,7 @@ Fields: `Image`, `User`, `ProcessId`, `BpfCommand`, `BpfProgramType`,
 | go-sigma-rule-engine v0.3 | `third_party/go-sigma-rule-engine` | Sigma rule parsing and evaluation. Vendored copy of `github.com/markuskont/go-sigma-rule-engine` with Aurora patches (case-insensitive matching, rule-loading fixes, `not` semantics). Apache-2.0. |
 | logrus v1.9 | `github.com/sirupsen/logrus` | Structured logging. |
 | cobra v1.10 | `github.com/spf13/cobra` | CLI framework. |
-| golang-lru/v2 v2.0 | `github.com/hashicorp/golang-lru/v2` | LRU caches (correlator + user cache). |
+| golang-lru/v2 v2.0 | `github.com/hashicorp/golang-lru/v2` | LRU caches (user cache; `lib/sizedlru` builds on its `simplelru`). |
 | golang.org/x/time | `golang.org/x/time/rate` | Per-rule Sigma match throttling. |
 | yaml.v2 | `gopkg.in/yaml.v2` | `--config` file and Sigma rule parsing. |
 | gobwas/glob | `github.com/gobwas/glob` | Wildcard matching in the Sigma engine. |
@@ -446,11 +455,11 @@ Every package has tests. Notable ones:
 | `lib/provider/ebpf/tamper_test.go`, `canary_backlog_test.go` | Tamper alert classification and dedup, BPF helper inventory, canary and pipeline-lag logic, unclean-exit detection |
 | `lib/provider/ebpf/listener_file_test.go`, `listener_file_linux_test.go` | File event decoding against the compiled objects' BTF, path selection, loader/program names |
 | `lib/provider/ebpf/fieldmap_test.go`, `event_test.go`, `procfs_test.go`, `usercache_test.go` | Field mapping, /proc helpers, user cache |
-| `lib/consumer/sigma/*_test.go` | Rule loading and exclusion, case-insensitive matching, match evidence, throttling, redaction |
+| `lib/consumer/sigma/*_test.go` | Rule loading and exclusion, case-insensitive matching, match evidence, throttling, redaction; `prefilter_test.go`: same results with and without the literal prefilter on generated and SigmaHQ rules; `longfield_bench_test.go`: per-event cost with long command lines |
 | `lib/consumer/ioc/*_test.go` | IOC parsing, filename index, matching, bundled IOC files |
 | `lib/provider/audit/*_test.go`, `lib/provider/syslog/syslog_test.go` | auditd log parsing and tailing (rotation, truncation), syslog parsing and service mapping |
 | `cmd/aurora/...`, `cmd/aurora-util/...` | Flag/config handling, validation, output sinks, update helpers |
-| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go`, `not_test.go`, `skipped_test.go`, `possible_test.go` and `fast_matchers_test.go` for the patches |
+| `third_party/go-sigma-rule-engine/*_test.go` | Upstream engine tests plus `modifiers_test.go`, `load_test.go`, `not_test.go`, `skipped_test.go`, `possible_test.go`, `fast_matchers_test.go` and `prefilter_test.go` for the patches |
 
 ### Tests that need extra setup
 
@@ -462,6 +471,13 @@ Every package has tests. Notable ones:
   when new rules appear upstream.
 - `AURORA_BENCH_RULES` points the auditd benchmark in the same file at a rule
   folder.
+- `TestPrefilterGivesSameResultsOnSigmaHQRules` and
+  `BenchmarkHandleEventLongFields` (`lib/consumer/sigma`) use the SigmaHQ
+  `rules/linux` folder, plus `rules-emerging-threats` if it sits next to it:
+  `AURORA_BENCH_RULES`, else the parent of `AURORA_SIGMA_AUDITD_RULES` (so the
+  test runs in CI), else `~/sigma/rules/linux`. They skip if it is absent.
+  `go test ./lib/consumer/sigma -run '^$' -bench HandleEventLongFields`
+  compares the cost per exec event with and without the literal prefilter.
 - `TestLiveFileCreate` loads the file-creation hook (default and legacy
   build) and the tracepoint fallback, checks which opens give an event
   (`> new`, `> existing` once; `>>`, `> /dev/null`, reads, plain writes,
@@ -573,6 +589,13 @@ collect them, and a debug line each. `--strict-rules` fails startup on rules
 that could not be loaded or are excluded by field, not on those excluded by
 logsource (`ExcludedRule.NotApplicable`).
 
+One rule file never stops the load. A rule that does not parse, a `*yml` file
+that cannot be read and a subdirectory that cannot be listed are entries in
+`Ruleset.Skipped`, and `NewRuleset` turns a panic while parsing one rule into
+such an entry (the condition lexer, which runs in its own goroutine, sends its
+panic to the parser as an error). Only a `--rules` directory that cannot be
+read fails startup.
+
 `--dry-run` stops `Agent.Run` after the Sigma and IOC consumers loaded, before
 tracefs, eBPF, DNS and the other providers, and opens no outputs, so it runs
 without root. `finishDryRun` fails on `SigmaConsumer.FailedRules` and
@@ -670,15 +693,34 @@ misattributed.
 - go-sigma-rule-engine is public (Apache-2.0); upstream has been inactive since September 2023, so Aurora carries a patched copy in `third_party/`.
 - Its API is `Select(key)` + `Keywords()` on the event.
 
-### Why correlator caches process data in two places?
+### Who fills the correlator, and how big it gets
 
-The listener stores process data in the correlator during
-`parseExecEventDetails()`, AND the distributor stores it during
-`cacheProcessData()`. This is intentional redundancy -- the listener stores it
-immediately so that very rapid child processes can find their parent, while
-the distributor stores it after enrichment so the cached data includes any
-enricher modifications. The LRU nature means the second write just updates the
-same key.
+Only the eBPF listener stores process data in the correlator, in
+`parseExecEventDetails()`, before the event is handed on: the next exec record
+(a fast child) finds its parent, and so do children of processes whose events
+the agent drops (`--process-exclude`, canary). The distributor only reads the
+cache through the enrichment functions, which never change the cached fields.
+
+Command lines, images and working directories are controlled by whoever starts
+a process, so the cache is bounded by memory as well as by entries
+(`lib/sizedlru`): `--correlation-cache` entries (16384) within
+`--correlation-cache-mb` (64 MiB) of estimated heap. Ordinary entries take
+about 500 bytes, so the entry limit binds first; the byte budget only evicts
+early when the average entry exceeds 4 KiB, for instance when someone starts
+thousands of processes with 32 KiB arguments, which with an entry limit alone
+held about 640 MiB. Entries are never truncated, so `ParentCommandLine` keeps
+full fidelity. The estimate (`sizedlru.StringBytes`) includes Go's allocation
+rounding: a 32 KiB command line with the truncation marker occupies 40 KiB.
+The identity cache of the audit records (exe and auid per pid) uses the same
+type with a fixed 16 MiB budget. The user cache holds at most 256 short
+usernames and needs no byte bound.
+
+The agent also sets a soft Go memory limit at 80% of the lowest cgroup memory
+limit (`memory.max` or `memory.high` of its cgroup or an ancestor, or cgroup
+v1 `memory.limit_in_bytes`), so garbage alone cannot push it into the cgroup's
+OOM killer; the remaining 20% are for memory the cgroup charges but Go does not
+see (BPF maps and ring buffers, socket buffers). `GOMEMLIMIT` in the
+environment takes precedence.
 
 ### Logsource routing and the log source YAML files
 
@@ -691,6 +733,27 @@ category-less rules) and whose service the event lists.
 `resources/log-sources/` holds early mapping files in the format of the
 Windows Aurora agent's ETW log source files. Nothing reads them; they are not
 part of the release package.
+
+### Literal prefilter
+
+Evaluating a rule scans a field value once per pattern, so without help an
+event costs rules x patterns x field bytes: an exec with two 4 KB command
+lines took about 1 ms against the SigmaHQ linux rules, 32 KB ones about 9 ms,
+on the ring-buffer reader goroutines. Most rules need a literal the event does
+not have. At load time `lib/consumer/sigma/prefilter.go` takes each rule's
+`Tree.RequiredAtoms()` (a necessary condition: clauses of literals that must
+occur in a field or a keyword value, see the engine's README) and builds one
+case-folding Aho-Corasick automaton (`LiteralSet`) over all of them. Per
+event, it scans each field value once, when a rule first needs it, and skips
+the rules with a clause none of whose literals occur. The others are
+evaluated as before, so results do not change. A rule keeps its cheapest
+clause, and further clauses while its literals stay within 1 KiB, and rules
+are added smallest first while the transition table stays within 16 MiB; a rule without
+literals (only regexes, for example) or that does not fit is evaluated for
+every event. The default rule set (rules/linux plus emerging threats) needs
+about 4 MB. `BenchmarkHandleEventLongFields` compares both ways; the
+differential tests in `prefilter_test.go` (engine and consumer) check that the
+prefilter never changes a result.
 
 ---
 
@@ -735,9 +798,12 @@ sources (8 MB for exec, 4 MB for file/net). Overriding them would use
 
 ### Process termination tracking
 
-The correlator cache only grows (LRU evicts old entries). A
-`sched_process_exit` tracepoint would allow explicit cache cleanup and enable
-`process_termination` events for lifetime analysis.
+The correlator cache only grows up to its entry and memory bounds (LRU evicts
+old entries). It is keyed by pid alone, so after pid reuse a process that has
+not exec'd yet can be given the previous owner's data as its parent; keying by
+pid and start time would fix that. A `sched_process_exit` tracepoint would
+allow explicit cache cleanup and enable `process_termination` events for
+lifetime analysis.
 
 ---
 

@@ -26,6 +26,7 @@ type yamlConfig struct {
 	UDPTarget            *string  `yaml:"udp-target"`
 	RingBufSizePages     *int     `yaml:"ringbuf-size"`
 	CorrelationCacheSize *int     `yaml:"correlation-cache"`
+	CorrelationCacheMB   *int     `yaml:"correlation-cache-mb"`
 	ThrottleRate         *float64 `yaml:"throttle-rate"`
 	ThrottleBurst        *int     `yaml:"throttle-burst"`
 	MinLevel             *string  `yaml:"min-level"`
@@ -110,6 +111,9 @@ func ApplyConfigFile(path string, params *Parameters) error {
 	}
 	if cfg.CorrelationCacheSize != nil {
 		params.CorrelationCacheSize = *cfg.CorrelationCacheSize
+	}
+	if cfg.CorrelationCacheMB != nil {
+		params.CorrelationCacheMB = *cfg.CorrelationCacheMB
 	}
 	if cfg.ThrottleRate != nil {
 		params.ThrottleRate = *cfg.ThrottleRate

@@ -102,26 +102,15 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 	// Built once on first use (cheap atomic check afterwards); entries are
 	// immutable after Initialize.
 	c.idxOnce.Do(func() { c.filenameIdx = newFilenameIndex(c.filenameEntries) })
-	var candBuf [32]int
+	idx := c.filenameIdx
+	scratch := idx.getScratch()
 	for _, key := range filenameIOCMatchFields {
 		value := strings.TrimSpace(event.Value(key).String)
 		if value == "" {
 			continue
 		}
-		cands, all := candBuf[:0], true
-		if c.filenameIdx != nil {
-			cands, all = c.filenameIdx.candidates(value, cands)
-		}
-		n := len(cands)
-		if all {
-			n = len(c.filenameEntries)
-		}
-		for k := 0; k < n; k++ {
-			i := k
-			if !all {
-				i = cands[k]
-			}
-			entry := c.filenameEntries[i]
+		for _, i := range idx.candidates(value, scratch) {
+			entry := &c.filenameEntries[i]
 			if !entry.pattern.MatchString(value) {
 				continue
 			}
@@ -132,6 +121,7 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 			c.emitFilenameMatch(event, key, value, entry)
 		}
 	}
+	idx.putScratch(scratch)
 
 	for _, key := range c2IOCMatchFields {
 		value := strings.TrimSpace(event.Value(key).String)
@@ -162,7 +152,7 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 	return nil
 }
 
-func (c *Consumer) emitFilenameMatch(event provider.Event, field, value string, entry filenameIOCEntry) {
+func (c *Consumer) emitFilenameMatch(event provider.Event, field, value string, entry *filenameIOCEntry) {
 	level := scoreToLevel(entry.score)
 
 	fields := log.Fields{

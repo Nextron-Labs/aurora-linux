@@ -1,3 +1,5 @@
+// Modified by Nextron Systems GmbH, 2026. Original: github.com/markuskont/go-sigma-rule-engine v0.3.0 (Apache-2.0). See README.md.
+
 package sigma
 
 import (
@@ -55,10 +57,22 @@ func (l *lexer) scan() {
 	// When we begin processing, let's assume we're going to process text.
 	// One state function will return another until `nil` is returned to signal
 	// the end of our process.
-	for fn := lexCondition; fn != nil; {
+	l.run(lexCondition)
+}
+
+// run runs the state functions from start. Aurora patch: a panic in them is
+// sent to the parser as a TokErr item, which fails the rule. The lexer runs
+// in its own goroutine, so the parser's caller cannot recover it.
+func (l *lexer) run(start stateFn) {
+	defer func() {
+		if p := recover(); p != nil {
+			l.items <- Item{T: TokErr, Val: fmt.Sprintf("internal error in the condition lexer: %v", p)}
+		}
+		close(l.items)
+	}()
+	for fn := start; fn != nil; {
 		fn = fn(l)
 	}
-	close(l.items)
 }
 
 func (l *lexer) unsuppf(format string, args ...interface{}) stateFn {

@@ -69,7 +69,7 @@ How the rules Aurora ships fare. The packages and `aurora-util update-signatures
 | `file_event` | 8 of 8 | |
 | `network_connection` | 5 of 5 | 3 of them need DestinationHostname (see [DNS correlation](#dns-correlation)) |
 | `auditd` | 53 of 53 | All 53 fire on Aurora's records in the test suite |
-| `builtin` | 22 of 22 | 7 are for one log service (`sshd`, `cron`, `vsftpd`, ...) and need the syslog input. The other 15 are keyword rules, which also search the field values of the eBPF events |
+| `builtin` | 22 of 22 | 7 are for one log service (`sshd`, `cron`, `vsftpd`, ...) and need the syslog input. The other 15 are keyword rules, which also search the command lines of new processes and the names of created files |
 | `emerging-threats` | 34 of 34 | 20 process, 8 file, 1 auditd, 1 keyword and 4 log-service rules (`sshd`, `auth`, `sudo`) |
 
 All 244 rules load. Two of them can never match:
@@ -79,7 +79,7 @@ All 244 rules load. Two of them can never match:
 
 Without the syslog input, Aurora also excludes the 11 log-service rules, so 233 rules are active.
 
-At startup Aurora logs how many rules loaded, failed or were excluded, with one warning for each rule that could not be loaded or can never match, naming its file, title and the reason (for example `missing condition identifier x`). A rule can never match when it needs a field no enabled source emits (for example `Hashes` or `OriginalFileName` in a process rule); the warning names the fields. A field that only appears inside a negated filter never excludes a rule.
+At startup Aurora logs how many rules loaded, failed or were excluded, with one warning for each rule that could not be loaded or can never match, naming its file, title and the reason (for example `missing condition identifier x` or `detection identifier selection is empty`). A rule file that can't be read, such as a dangling symlink, and a subfolder that can't be listed are reported the same way; only a `--rules` folder that can't be read stops the startup. A rule can never match when it needs a field no enabled source emits (for example `Hashes` or `OriginalFileName` in a process rule); the warning names the fields. A field that only appears inside a negated filter never excludes a rule.
 
 Rules for a log source this host doesn't collect, such as the sshd or cron rules without `--syslog-journal` or `--syslog-log`, are not active either. That is expected, so Aurora reports them in one notice that names the services and the flag that collects them; `--verbose` lists each rule. With `--strict-rules`, a rule that could not be loaded or can never match stops the startup; rules for an uncollected log source don't.
 
@@ -157,7 +157,9 @@ Network events get a DestinationHostname from the DNS responses Aurora sees. It 
 
 Limits:
 
-- It needs `CAP_NET_RAW` (root has it). Without it Aurora logs a warning at startup and DestinationHostname stays empty.
+- It needs `CAP_NET_RAW` (root has it). Without it Aurora logs a warning at startup and DestinationHostname stays empty. If only the IPv4 or only the IPv6 packet socket can be opened, Aurora logs a warning and reads only the responses sent over that one.
+- If reading a packet socket fails, Aurora logs a warning and retries, waiting up to 10 seconds between attempts, until it works again.
+- Responses with a name that breaks the DNS limits are ignored: a name longer than 255 bytes on the wire (253 characters), or a compression pointer that does not point back to an earlier name. Parsing such a response costs no more than parsing a normal one.
 - DNS over TCP, DNS over TLS and DNS over HTTPS are not seen, nor DNS in containers with their own network namespace.
 - An address shared by many names, such as a CDN's, carries the name that resolved to it last.
 - The statistics line counts the DNS responses read (`dns_responses`) and the addresses learned (`dns_addresses`).
