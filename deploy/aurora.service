@@ -1,6 +1,10 @@
 [Unit]
 Description=Aurora Linux Detection Agent
 After=network.target
+# No start limit, so Restart=always below never gives up. With systemd's default
+# (5 starts in 10 s) a few quick kills or a startup error that repeats leave the
+# unit failed for good.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -15,10 +19,15 @@ ExecStart=/bin/bash -c 'exec /opt/aurora-linux/aurora \
     $AURORA_OUTPUT_FLAG \
     $AURORA_EXTRA_ARGS'
 # Anti-tamper: always come back (also after SIGKILL or after the canary found a
-# blinded eBPF source), make Aurora the OOM killer's last choice (not -1000: with MemoryMax that can hang it), and keep the
-# "running" marker that reveals an unclean previous exit across restarts.
+# blinded eBPF source), 3 s after every exit and however often it exits, so a
+# startup error that persists is retried every 3 s until it is fixed. The delay
+# is fixed on purpose: RestartSteps= needs systemd 254, and its counter only
+# grows until a manual start, so after a few kills every restart would wait the
+# longest delay. Also make Aurora the OOM killer's last choice (not -1000: with
+# MemoryMax that can hang it), and keep the "running" marker that reveals an
+# unclean previous exit across restarts.
 Restart=always
-RestartSec=1
+RestartSec=3s
 OOMScoreAdjust=-900
 RuntimeDirectory=aurora-linux
 RuntimeDirectoryPreserve=restart
