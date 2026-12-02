@@ -118,7 +118,10 @@ func (a *Agent) startTamperProtection(mode string, logger *log.Logger, hostPID, 
 		canary: &ebpfprovider.Canary{AuroraPid: hostPID, ProbeDirs: canaryProbeDirs()},
 		state:  ebpfprovider.RunState{Path: tamperStatePath},
 		stop:   make(chan struct{}),
-		exit:   os.Exit,
+		exit: func(code int) {
+			a.closeNetworkSinks() // the blind-source alert is still queued
+			os.Exit(code)
+		},
 	}
 	prev := g.state.Begin()
 
