@@ -9,7 +9,9 @@ package ebpf
 // so that `go build` works without clang installed.
 
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang execMonitor bpf/exec_monitor.c -- -I./bpf/include -I/usr/include -I./bpf/headers
-//go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang fileMonitor bpf/file_monitor.c -- -I./bpf/include -I/usr/include -I./bpf/headers
+//go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang fileMonitor bpf/file_monitor.c -- -I./bpf/include -I/usr/include -I./bpf/headers -I./bpf
+//go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang fileHooks bpf/file_hooks.c -- -I./bpf/include -I/usr/include -I./bpf/headers -I./bpf
+//go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang fileHooksLegacy bpf/file_hooks.c -- -I./bpf/include -I/usr/include -I./bpf/headers -I./bpf -DAURORA_LEGACY
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang netMonitor bpf/net_monitor.c -- -I./bpf/include -I/usr/include -I./bpf/headers
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang bpfMonitor bpf/bpf_monitor.c -- -I./bpf/include -I/usr/include -I./bpf/headers
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target bpfel -cc clang auditMonitor bpf/audit_monitor.c -- -I./bpf/include -I/usr/include -I./bpf/headers

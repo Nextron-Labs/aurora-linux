@@ -16,7 +16,7 @@ Aurora produces Sysmon-style events, so the SigmaHQ Linux rules match without ch
 |---|---|---|---|
 | Process creation | 1 | `sched_process_exec` tracepoint | `process_creation` |
 | Network connection | 3 | `inet_sock_set_state` tracepoint | `network_connection` |
-| File creation | 11 | `openat` with `O_CREAT` (tracepoints) | `file_event` |
+| File creation | 11 | `security_file_open` LSM hook (fallback: open syscall tracepoints) | `file_event` |
 | BPF program loading | 100 | `bpf()` syscall (tracepoints) | none |
 | auditd-style record | 200 | LSM security hooks, syscall entry points | service `auditd` |
 | Syslog line | 300 | (optional input, not eBPF) | service `syslog`, `sshd`, `cron`, ... |
@@ -33,6 +33,29 @@ Aurora produces Sysmon-style events, so the SigmaHQ Linux rules match without ch
 All of them also carry `ProcessId`. Every rule can select `EventID`.
 
 Aurora captures the command line in the kernel when a process starts, so short-lived processes are reported correctly.
+
+### File creation
+
+Like Sysmon's FileCreate, a file creation event (Event ID 11) is reported when an open creates a file or overwrites an existing one:
+
+| Example | Event |
+|---|---|
+| `echo x > new-file` | yes, once |
+| `echo x > existing-file` (opened for writing with `O_TRUNC`) | yes, once |
+| `echo x >> existing-file` (append), other writes to an existing file | no |
+| `echo x > /dev/null` (`O_TRUNC` on a device or FIFO) | no |
+| `cat existing-file`, any read | no |
+| `truncate -s 0 file`, `truncate(2)`, `ftruncate(2)` | no |
+
+An overwrite is reported when the file is opened, just before the kernel truncates it. In rare cases the truncation then fails (for example a security module refuses it); the event is still reported. Opening an existing file with `O_TRUNC` but without write access (`O_RDONLY|O_TRUNC`) is not reported. The event does not say whether the file was created or overwritten. The auditd-style `PATH` records report every write to the watched files (see [How file watches work](#how-file-watches-work)).
+
+Aurora takes these events from the kernel's `security_file_open` hook, which every open passes, whatever the system call: `open` (musl libc on x86-64, so Alpine containers and musl busybox), `openat`, `openat2`, `creat` (glibc on x86-64), 32-bit programs and io_uring. The kernel marks the file when the open created it, and Aurora builds `TargetFilename` in the kernel from the file itself, so it is the absolute path without symlinks, even when the process used a relative name and exited right away. A file created or overwritten in a container is reported once, with the path the container sees, for example `/etc/cron.d/job`. On a FUSE file system that uses passthrough (kernel 6.9 and later), an overwrite may in addition be reported under the path of the underlying file.
+
+Where the kernel cannot attach that hook (see [Kernel support](#kernel-support)), Aurora traces the `open`, `openat`, `creat` and `openat2` system calls instead (arm64 only has `openat` and `openat2`). It reports the same creations and overwrites, but misses 32-bit programs and io_uring, and builds `TargetFilename` from the name the process passed: a relative name is resolved against the process's working directory in `/proc`, which is gone if the process has already exited.
+
+Not reported in either mode: files created without an open, by `mknod` with `S_IFREG`, and `O_TMPFILE` files given a name with `linkat`. Renames and hard links are not creations.
+
+On x86-64 kernels 5.8 to 5.16 the path is built in at most 8 steps. A deeper path keeps its last components and starts with `...`, for example `.../.cache/app/x/y/z/file`, so rules that test the start of the path do not match the rest. A path longer than 511 bytes is shortened the same way on every kernel: it keeps its last whole components and starts with `...`, so rules and IOCs that test the file name still match.
 
 ## Sigma rule support
 
@@ -173,11 +196,11 @@ sudo ./aurora --rules /path/to/sigma/rules/linux --audit-mode auditd --audit-log
 
 Aurora picks the best implementation the kernel offers and logs which one is active.
 
-| Kernel | File, network and syscall records | Tamper detection |
-|---|---|---|
-| x86-64 5.17+, arm64 6.0+ | Security hooks with full path resolution | Security hooks |
-| x86-64 5.8 to 5.16 | Security hooks; paths deeper than 8 levels are only reported when a watch matches | Security hooks |
-| No fentry support (e.g. arm64 before 6.0) | Syscall tracepoints, matched by path string. Respelled paths, symlinks, 32-bit and io_uring callers are missed. | Syscall tracepoints; kills of single threads or process groups are missed |
+| Kernel | File creation (Event ID 11) | auditd-style file, network and syscall records | Tamper detection |
+|---|---|---|---|
+| x86-64 5.17+, arm64 6.0+ | Security hook with full path resolution | Security hooks with full path resolution | Security hooks |
+| x86-64 5.8 to 5.16 | Security hook; paths deeper than 8 levels start with `...` | Security hooks; paths deeper than 8 levels are only reported when a watch matches | Security hooks |
+| No fentry support (e.g. arm64 before 6.0) | Syscall tracepoints (`open`, `openat`, `creat`, `openat2`). 32-bit and io_uring callers are missed; relative names are resolved through `/proc`. | Syscall tracepoints, matched by path string. Respelled paths, symlinks, 32-bit and io_uring callers are missed. | Syscall tracepoints; kills of single threads or process groups are missed |
 
 - Every mode needs BTF (`CONFIG_DEBUG_INFO_BTF=y`, check for `/sys/kernel/btf/vmlinux`). The BPF programs use CO-RE and read the kernel's types from it. Whether a kernel has BTF depends on how the distribution built it, not on the version. Without BTF no eBPF monitor loads and Aurora exits at startup with `kernel too old or BTF disabled ... no BTF found`.
 - Kernels before 5.8 are not supported: Aurora needs the BPF ring buffer.
