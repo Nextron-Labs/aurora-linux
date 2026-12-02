@@ -558,6 +558,16 @@ resolved in-kernel (`bpf/aurora_path.h`, `bpf_loop`) only on hits.
 `hookCoverage` in `listener_audit.go` decides, per hook that attached, which
 tracepoint programs of `audit_monitor.c` are skipped (per-operation fallback).
 
+Inode numbers are reused as soon as a file is deleted, so a key must not
+outlive its file. fexit programs on `security_inode_unlink`, `_rmdir` and
+`_rename` (these exist without `CONFIG_SECURITY_PATH`) delete the key when
+the last link of a watched inode goes. In userland, `resolveHookName` names
+an inode hit after the watched file only while that path still resolves to
+the registered key (`watchEntry.key`); otherwise the record is named by the
+kernel path. Removals of watched names trigger a registry re-sync. Without
+this, `userdel -r` made new files such as `/etc/group+` show up as
+`/home/<user>/.bashrc`.
+
 Variants and fallbacks (see [Kernel support](detection.md#kernel-support)):
 - `audit_hooks.c` / `tamper_hooks.c` are built twice: default (path walk via
   `bpf_loop`, 5.17+) and `-DAURORA_LEGACY` (`auditHooksLegacy`,

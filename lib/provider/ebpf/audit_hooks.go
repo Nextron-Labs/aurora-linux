@@ -207,12 +207,20 @@ func auditRecordsForHook(raw *bpfHookEvent, p *auditProc, watches *watchSet, reg
 
 // resolveHookName decides the PATH name of an item and whether a watch rule
 // covers it. Inode hits use the watched file's own name (any alias of the
-// inode is the same object); directory/name hits use the canonical kernel
-// path, translated back to the spelling the rules use.
+// inode is the same object), as long as that name still belongs to the inode;
+// directory/name hits, and inode hits on a name that was deleted or renamed
+// away, use the canonical kernel path, translated back to the spelling the
+// rules use.
 func resolveHookName(it hookPathItem, watches *watchSet, reg *watchRegistry) (name, key string, ok bool) {
 	if e, found := reg.entry(it.watchID); found && e.flags&wFile != 0 && it.nameType != "CREATE" {
-		if key, ok := watches.match(e.path, it.access); ok {
-			return e.path, key, true
+		if it.kernelPath == e.path || reg.currentName(e) {
+			if key, ok := watches.match(e.path, it.access); ok {
+				return e.path, key, true
+			}
+		} else {
+			// The watched name is gone: the inode number may already be
+			// another file's. Name the record by the kernel path below.
+			reg.requestRefresh()
 		}
 	}
 	if it.kernelPath == "" {
