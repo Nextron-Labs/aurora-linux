@@ -15,7 +15,7 @@ Aurora produces Sysmon-style events, so the SigmaHQ Linux rules match without ch
 | Event | Event ID | Kernel hook | Sigma category |
 |---|---|---|---|
 | Process creation | 1 | `sched_process_exec` tracepoint | `process_creation` |
-| Network connection | 3 | `inet_sock_set_state` tracepoint | `network_connection` |
+| Network connection | 3 | `inet_sock_set_state` tracepoint (outbound), `inet_accept` (inbound) | `network_connection` |
 | File creation | 11 | `openat` with `O_CREAT` (tracepoints) | `file_event` |
 | BPF program loading | 100 | `bpf()` syscall (tracepoints) | none |
 | auditd-style record | 200 | LSM security hooks, syscall entry points | service `auditd` |
@@ -27,10 +27,26 @@ Aurora produces Sysmon-style events, so the SigmaHQ Linux rules match without ch
 |---|---|
 | `process_creation` | Image, CommandLine, ParentImage, ParentCommandLine, User, LogonId, CurrentDirectory |
 | `file_event` | TargetFilename, Image |
-| `network_connection` | Image, DestinationIp, DestinationPort, DestinationHostname, Initiated |
+| `network_connection` | Image, User, SourceIp, SourcePort, DestinationIp, DestinationPort, DestinationHostname, Initiated |
 | BPF event | Image, User, BpfCommand, BpfProgramType, BpfProgramId, BpfProgramName |
 
-All of them also carry `ProcessId`. Every rule can select `EventID`.
+All of them also carry `ProcessId`, except inbound connections Aurora cannot attribute to a process (see below). Every rule can select `EventID`.
+
+### Network connections
+
+Aurora reports TCP connections over IPv4 and IPv6 as Sysmon does: Source is the end that opened the connection, Destination the end that accepted it.
+
+| | Initiated | Source | Destination | Image, User, ProcessId |
+|---|---|---|---|---|
+| Outbound, reported at `connect()` | `true` | local address | remote address | the connecting process |
+| Inbound, reported at `accept()` | `false` | remote client | local listener | the accepting process |
+
+- Inbound connections are reported when a process accepts them, so a connection that completes the handshake but is never accepted is not reported.
+- Kernels without fentry/fexit (see [Kernel support](#kernel-support)) report inbound connections when the handshake completes, without Image, User and ProcessId: at that moment the kernel runs in no task of the server, so no process can be attributed.
+- Aurora's own connections are not reported, except inbound ones on kernels without fentry/fexit.
+- SourcePort of an outbound connection is 0 unless the socket was bound to a port: the kernel picks the port after the point Aurora observes.
+- An IPv4 peer of an IPv6 socket (`::ffff:a.b.c.d`) is reported as an IPv4 address.
+- Inbound connections to MPTCP sockets (`IPPROTO_MPTCP`) are not reported on kernels with fentry/fexit.
 
 Aurora captures the command line in the kernel when a process starts, so short-lived processes are reported correctly.
 
@@ -111,7 +127,7 @@ Writes to exactly-named watched files (such as `ld.so.preload`) are also matched
 | IOC file | Format | Checked against |
 |---|---|---|
 | Filename IOCs | `REGEX;SCORE[;FALSE_POSITIVE_REGEX]` | Image, ParentImage, TargetFilename, CommandLine, ParentCommandLine |
-| C2 IOCs | One IP or domain per line | DestinationIp, DestinationHostname |
+| C2 IOCs | One IP or domain per line | DestinationIp, DestinationHostname; SourceIp of inbound connections |
 
 Domain entries match through DestinationHostname, which needs [DNS correlation](#dns-correlation).
 
@@ -175,7 +191,7 @@ Aurora picks the best implementation the kernel offers and logs which one is act
 |---|---|---|
 | x86-64 5.17+, arm64 6.0+ | Security hooks with full path resolution | Security hooks |
 | x86-64 5.8 to 5.16 | Security hooks; paths deeper than 8 levels are only reported when a watch matches | Security hooks |
-| No fentry support (e.g. arm64 before 6.0) | Syscall tracepoints, matched by path string. Respelled paths, symlinks, 32-bit and io_uring callers are missed. | Syscall tracepoints; kills of single threads or process groups are missed |
+| No fentry support (e.g. arm64 before 6.0) | Syscall tracepoints, matched by path string. Respelled paths, symlinks, 32-bit and io_uring callers are missed. Inbound network connections carry no process. | Syscall tracepoints; kills of single threads or process groups are missed |
 
 - Every mode needs BTF (`CONFIG_DEBUG_INFO_BTF=y`, check for `/sys/kernel/btf/vmlinux`). The BPF programs use CO-RE and read the kernel's types from it. Whether a kernel has BTF depends on how the distribution built it, not on the version. Without BTF no eBPF monitor loads and Aurora exits at startup with `kernel too old or BTF disabled ... no BTF found`.
 - Kernels before 5.8 are not supported: Aurora needs the BPF ring buffer.

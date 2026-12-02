@@ -225,7 +225,7 @@ Methods: `Value(key)`, `ForEach(fn)`, `AddField(key, value)`, `RenameField(old, 
 | Event ID | Provider / source string | Origin | Sigma logsource it serves |
 |---|---|---|---|
 | 1 | `LinuxEBPF:ProcessExec` | `tracepoint/sched/sched_process_exec` | category `process_creation` |
-| 3 | `LinuxEBPF:NetConnect` | `tracepoint/sock/inet_sock_set_state` | category `network_connection` |
+| 3 | `LinuxEBPF:NetConnect` | `tracepoint/sock/inet_sock_set_state`, `fexit/inet_accept` | category `network_connection` |
 | 11 | `LinuxEBPF:FileCreate` | `tracepoint/syscalls/sys_{enter,exit}_openat` | category `file_event` |
 | 100 | `LinuxEBPF:BpfEvent` | `tracepoint/syscalls/sys_{enter,exit}_bpf` | none (only rules without a category see it) |
 | 200 | `LinuxEBPF:Audit` | LSM security hooks, per-ABI syscall entries, exec, syscall tracepoints (fallback) | service `auditd` |
@@ -275,21 +275,30 @@ Internal: `User`, `ProcessId`, `FileFlags`.
 
 ### Event ID 3: network_connection
 
-**BPF hook**: `tracepoint/sock/inet_sock_set_state`
-**Ring buffer**: `net_events` (4 MB)
+**BPF hooks**: `tracepoint/sock/inet_sock_set_state` (`net_monitor.c`), `fexit/inet_accept` (`net_accept.c`, optional)
+**Ring buffer**: `net_events` (4 MB, shared by both objects through map replacement)
 
 | Sigma Field          | Source                                     | DataFieldsMap Key       |
 |----------------------|--------------------------------------------|-------------------------|
 | `Image`              | `/proc/PID/exe` or correlator cache        | `"Image"`               |
-| `DestinationIp`      | BPF `daddr`, formatted IPv4/IPv6           | `"DestinationIp"`       |
-| `DestinationPort`    | BPF `dport`                                | `"DestinationPort"`     |
-| `Initiated`          | BPF state transition direction             | `"Initiated"`           |
+| `DestinationIp`      | BPF `raddr` (outbound) / `laddr` (inbound) | `"DestinationIp"`       |
+| `DestinationPort`    | BPF `rport` (outbound) / `lport` (inbound) | `"DestinationPort"`     |
+| `Initiated`          | which hook reported the connection         | `"Initiated"`           |
 | `DestinationHostname`| `lib/dnscache` (DNS responses seen)        | `"DestinationHostname"` |
 
 Internal: `SourceIp`, `SourcePort`, `User`, `ProcessId`, `Protocol`.
 
-**Direction detection**: `TCP_CLOSE→TCP_SYN_SENT` = outbound (`Initiated: "true"`),
-`TCP_SYN_RECV→TCP_ESTABLISHED` = inbound (`Initiated: "false"`).
+**Direction and attribution**: the BPF record carries the local (`l*`) and
+remote (`r*`) end; `netConnFromRaw` maps them to Source/Destination as Sysmon
+does (Source = initiator). `TCP_CLOSE→TCP_SYN_SENT` on the tracepoint is
+outbound (`Initiated: "true"`) and runs in `connect()`, so the current task is
+the connecting process. Inbound (`Initiated: "false"`) comes from
+`fexit/inet_accept`, in the accepting task. The tracepoint's
+`TCP_SYN_RECV→TCP_ESTABLISHED` runs in softirq context, where the current
+task is unrelated; it only reports inbound connections when `net_accept.c`
+could not attach (`net_config` stays 0), with `NET_F_NO_PROCESS` set, and the
+event then has no `Image`, `User` or `ProcessId`. The self-exclusion map is
+only consulted where the current task is meaningful.
 
 ### Event ID 100: bpf_event
 

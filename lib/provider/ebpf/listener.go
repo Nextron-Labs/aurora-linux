@@ -60,6 +60,10 @@ type Listener struct {
 	exeColl *ebpf.Collection
 	exeLink link.Link
 
+	// Optional accept() hook for inbound connections (net_accept.c).
+	netAcceptColl *ebpf.Collection
+	netAcceptLink link.Link
+
 	// Security-hook monitor (preferred over the tracepoints when available).
 	hookColl     *ebpf.Collection
 	scColl       *ebpf.Collection // syscall_hooks.c (shares hookColl's ring)
@@ -356,8 +360,12 @@ func (l *Listener) initNet() error {
 		return err
 	}
 
+	// Before the tracepoint, so no inbound connection is reported twice.
+	l.initNetAccept(objs)
+
 	lnk, err := link.Tracepoint("sock", "inet_sock_set_state", objs.TraceInetSockSetState, nil)
 	if err != nil {
+		l.closeNetAccept()
 		objs.Close()
 		return fmt.Errorf("attaching inet_sock_set_state: %w", err)
 	}
@@ -365,6 +373,7 @@ func (l *Listener) initNet() error {
 	rd, err := ringbuf.NewReader(objs.NetEvents)
 	if err != nil {
 		lnk.Close()
+		l.closeNetAccept()
 		objs.Close()
 		return fmt.Errorf("creating net ring buffer reader: %w", err)
 	}
@@ -634,17 +643,19 @@ type bpfFileEvent struct {
 	FilenameLen uint32
 }
 
+// bpfNetEvent mirrors struct net_event in bpf/aurora_net.h.
 type bpfNetEvent struct {
 	TimestampNs uint64
 	Pid         uint32
 	Uid         uint32
-	Sport       uint16
-	Dport       uint16
-	Saddr       [16]byte
-	Daddr       [16]byte
+	LocalPort   uint16
+	RemotePort  uint16
+	LocalAddr   [16]byte
+	RemoteAddr  [16]byte
 	Family      uint8
 	Initiated   uint8
-	Pad         uint16
+	Flags       uint8 // netFlag*
+	Pad         uint8
 }
 
 type bpfBpfEvent struct {
@@ -827,37 +838,25 @@ func (l *Listener) parseNetEvent(data []byte) (*ebpfEvent, error) {
 		return nil, err
 	}
 
-	pid := raw.Pid
-	uid := raw.Uid
+	conn := netConnFromRaw(&raw)
 
-	// Resolve Image
-	image := l.processImage(pid)
-
-	username := l.userCache.Lookup(uid)
-
-	// Format IP addresses
-	const afInet = 2
-	var srcIP, dstIP string
-	if raw.Family == afInet {
-		srcIP = formatIPv4(raw.Saddr)
-		dstIP = formatIPv4(raw.Daddr)
-	} else {
-		srcIP = formatIPv6(raw.Saddr)
-		dstIP = formatIPv6(raw.Daddr)
+	// Inbound connections seen only in softirq context carry no process.
+	var pid uint32
+	var proc *netProcess
+	if raw.Flags&netFlagNoProcess == 0 {
+		pid = raw.Pid
+		proc = &netProcess{
+			pid:   pid,
+			image: l.processImage(pid),
+			user:  l.userCache.Lookup(raw.Uid),
+		}
 	}
 
-	initiated := raw.Initiated == 1
-
-	hostname := ""
 	if l.hostname != nil {
-		hostname = l.hostname(dstIP)
+		conn.dstHostname = l.hostname(conn.dstIP)
 	}
 
-	fields := buildNetFieldsMap(
-		pid, uid, image, username,
-		srcIP, raw.Sport, dstIP, raw.Dport,
-		hostname, initiated,
-	)
+	fields := buildNetFieldsMap(proc, conn)
 
 	return &ebpfEvent{
 		id: provider.EventIdentifier{
@@ -1009,6 +1008,7 @@ func (l *Listener) Close() error {
 			closeErrs = append(closeErrs, fmt.Errorf("closing net link: %w", err))
 		}
 	}
+	l.closeNetAccept()
 	if l.bpfEnter != nil {
 		if err := l.bpfEnter.Close(); err != nil {
 			closeErrs = append(closeErrs, fmt.Errorf("closing bpf enter link: %w", err))

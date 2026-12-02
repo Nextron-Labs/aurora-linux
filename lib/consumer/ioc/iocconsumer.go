@@ -27,6 +27,8 @@ var (
 var (
 	filenameIOCMatchFields = []string{"Image", "ParentImage", "TargetFilename", "CommandLine", "ParentCommandLine"}
 	c2IOCMatchFields       = []string{"DestinationIp", "DestinationHostname"}
+	// Inbound connections (Initiated false) have the remote peer in SourceIp.
+	c2IOCInboundMatchFields = []string{"SourceIp", "DestinationIp", "DestinationHostname"}
 )
 
 // Config holds IOC consumer configuration.
@@ -133,14 +135,18 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 		}
 	}
 
-	for _, key := range c2IOCMatchFields {
+	c2Fields := c2IOCMatchFields
+	if event.Value("Initiated").String == "false" {
+		c2Fields = c2IOCInboundMatchFields
+	}
+	for _, key := range c2Fields {
 		value := strings.TrimSpace(event.Value(key).String)
 		if value == "" {
 			continue
 		}
 
 		switch key {
-		case "DestinationIp":
+		case "SourceIp", "DestinationIp":
 			if ip := normalizeIP(value); ip != "" {
 				if entry, ok := c.c2IPs[ip]; ok {
 					c.matches.Add(1)

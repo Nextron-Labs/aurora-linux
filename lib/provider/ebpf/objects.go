@@ -100,7 +100,7 @@ func (l *Listener) OwnObjects() BPFObjectIDs {
 	}
 	if o := l.netObjs; o != nil {
 		ids.addProgram(o.TraceInetSockSetState)
-		ids.addMaps(o.NetEvents, o.NetLostEvents, o.SelfPids)
+		ids.addMaps(o.NetEvents, o.NetLostEvents, o.NetConfig, o.SelfPids)
 	}
 	if o := l.bpfObjs; o != nil {
 		ids.addProgram(o.TraceSysEnterBpf)
@@ -111,7 +111,9 @@ func (l *Listener) OwnObjects() BPFObjectIDs {
 	ids.addCollection(l.hookColl)
 	ids.addCollection(l.scColl)
 	ids.addCollection(l.exeColl)
+	ids.addCollection(l.netAcceptColl)
 	ids.addLinks(l.execLink, l.fileEnter, l.fileExit, l.netLink, l.bpfEnter, l.bpfExit, l.exeLink)
+	ids.addLinks(l.netAcceptLink)
 	ids.addLinks(l.auditLinks...)
 	ids.addLinks(l.hookLinks...)
 	return ids

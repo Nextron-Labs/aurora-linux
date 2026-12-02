@@ -51,6 +51,7 @@ type netMonitorObjects struct {
 	TraceInetSockSetState *ciliumebpf.Program
 	NetEvents             *ciliumebpf.Map
 	NetLostEvents         *ciliumebpf.Map
+	NetConfig             *ciliumebpf.Map
 	SelfPids              *ciliumebpf.Map
 }
 
@@ -100,6 +101,10 @@ func loadTamperHooks() (*ciliumebpf.CollectionSpec, error) {
 }
 
 func loadWhoami() (*ciliumebpf.CollectionSpec, error) {
+	return nil, fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
+}
+
+func loadNetAccept() (*ciliumebpf.CollectionSpec, error) {
 	return nil, fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
 }
 
