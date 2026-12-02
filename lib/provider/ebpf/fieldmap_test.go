@@ -1,8 +1,11 @@
 package ebpf
 
 import (
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 )
 
 func TestJoinCmdline(t *testing.T) {
@@ -40,6 +43,12 @@ func TestJoinCmdline(t *testing.T) {
 			name:        "no trailing NUL",
 			input:       []byte("echo\x00hello"),
 			wantCmdline: "echo hello",
+			wantTrunc:   false,
+		},
+		{
+			name:        "trailing spaces and empty args",
+			input:       []byte("sleep\x00 \x00\x00  \x00"),
+			wantCmdline: "sleep",
 			wantTrunc:   false,
 		},
 	}
@@ -314,4 +323,42 @@ func TestFormatIPv6Compressed(t *testing.T) {
 	if got != "2001:db8::1" {
 		t.Errorf("formatIPv6() = %q, want %q", got, "2001:db8::1")
 	}
+}
+
+// An argv padded with trailing spaces or empty arguments turns into a short
+// command line. It must not keep the whole /proc buffer alive behind it: the
+// parent process cache charges an entry by the length of its strings, so a
+// pinned 32 KiB buffer per process let an unprivileged user fill the heap far
+// beyond the cache's byte budget.
+func TestJoinCmdlinePaddedArgvKeepsNoBuffer(t *testing.T) {
+	const entries = 2048
+	const budget = 4 << 20 // 2048 pinned buffers would hold 64 MiB
+	data := []byte("sleep\x00" + strings.Repeat(" \x00", 16000))
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	c, err := enrichment.NewCorrelatorWithBudget(entries, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pid := uint32(1); pid <= entries; pid++ {
+		cmdline, truncated := joinCmdline(data)
+		if cmdline != "sleep" || truncated {
+			t.Fatalf("joinCmdline() = %q, %v; want \"sleep\", false", cmdline, truncated)
+		}
+		c.Store(pid, &enrichment.ProcessInfo{PID: pid, Image: "/usr/bin/sleep", CommandLine: cmdline})
+	}
+
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	live := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	if c.Len() != entries {
+		t.Fatalf("Len() = %d, want %d: short command lines should all fit", c.Len(), entries)
+	}
+	if live > budget {
+		t.Fatalf("live heap grew by %d KiB for %d entries charged %d KiB", live>>10, entries, c.Bytes()>>10)
+	}
+	runtime.KeepAlive(c)
 }

@@ -1,6 +1,8 @@
 package enrichment
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -114,5 +116,99 @@ func TestCorrelatorUpdate(t *testing.T) {
 	}
 	if got.Image != "/usr/bin/zsh" {
 		t.Errorf("Image = %q, want /usr/bin/zsh (updated)", got.Image)
+	}
+}
+
+// maxSizeProcessInfo returns an entry as large as the eBPF listener can
+// produce: a /proc command line cut at 32 KiB plus the truncation marker, and
+// image and working directory paths near PATH_MAX. Every string is a fresh
+// allocation, as it is for real events.
+func maxSizeProcessInfo(pid uint32) *ProcessInfo {
+	return &ProcessInfo{
+		PID:              pid,
+		Image:            "/" + strings.Repeat("i", 4094),
+		CommandLine:      strings.Repeat("A", 32768) + " ...(truncated)",
+		User:             "attacker",
+		CurrentDirectory: "/" + strings.Repeat("d", 4094),
+	}
+}
+
+// TestCorrelatorMemoryBoundWithMaxSizeCommandLines is the regression test for
+// an unprivileged user starting thousands of processes with 32 KiB arguments:
+// with an entry limit only, 16384 of them held about 640 MiB of heap and got
+// the daemon OOM-killed under MemoryMax=512M.
+func TestCorrelatorMemoryBoundWithMaxSizeCommandLines(t *testing.T) {
+	const entries = 16384
+	budget := DefaultCorrelationCacheBytes
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	c, err := NewCorrelatorWithBudget(entries, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pid := uint32(1); pid <= entries; pid++ {
+		c.Store(pid, maxSizeProcessInfo(pid))
+	}
+
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	live := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+
+	if c.Bytes() > budget {
+		t.Fatalf("Bytes() = %d, over the %d budget", c.Bytes(), budget)
+	}
+	if c.Len() >= entries {
+		t.Fatalf("Len() = %d: the byte budget evicted nothing", c.Len())
+	}
+	// The estimate must track the real heap: allow 10% for allocator and map
+	// growth slack.
+	if live > budget+budget/10 {
+		t.Fatalf("live heap grew by %d MiB for a %d MiB budget (estimate %d MiB, %d entries)",
+			live>>20, budget>>20, c.Bytes()>>20, c.Len())
+	}
+	t.Logf("%d entries, estimate %d MiB, live heap %d MiB", c.Len(), c.Bytes()>>20, live>>20)
+
+	// The most recent processes are kept with their full command line.
+	got := c.Lookup(entries)
+	if got == nil || got.CommandLine != maxSizeProcessInfo(entries).CommandLine {
+		t.Fatal("most recent entry missing or its command line was cut")
+	}
+	if c.Lookup(1) != nil {
+		t.Error("oldest entry kept beyond the byte budget")
+	}
+	runtime.KeepAlive(c)
+}
+
+// TestCorrelatorOrdinaryEntriesUseEntryLimit checks that the byte budget does
+// not bind on ordinary command lines: all 16384 entries stay cached.
+func TestCorrelatorOrdinaryEntriesUseEntryLimit(t *testing.T) {
+	const entries = 16384
+	c, err := NewCorrelatorWithBudget(entries, DefaultCorrelationCacheBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pid := uint32(1); pid <= entries+100; pid++ {
+		c.Store(pid, &ProcessInfo{
+			PID:              pid,
+			Image:            "/usr/bin/python3",
+			CommandLine:      "python3 /opt/app/worker.py --queue default --concurrency 4 " + strings.Repeat("--flag ", 20),
+			User:             "app",
+			CurrentDirectory: "/opt/app",
+		})
+	}
+	if c.Len() != entries {
+		t.Fatalf("Len() = %d, want %d", c.Len(), entries)
+	}
+	if c.Bytes() > DefaultCorrelationCacheBytes/4 {
+		t.Errorf("ordinary entries take %d MiB", c.Bytes()>>20)
+	}
+}
+
+func TestCorrelatorRejectsZeroBudget(t *testing.T) {
+	if _, err := NewCorrelatorWithBudget(100, 0); err == nil {
+		t.Fatal("NewCorrelatorWithBudget(100, 0) expected error")
 	}
 }

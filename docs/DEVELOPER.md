@@ -83,6 +83,7 @@ aurora-linux/
 │   ├── dnscache/                DNS responses → IP→hostname cache for DestinationHostname
 │   ├── distributor/             Event routing + enrichment dispatch (+ replay pipeline tests)
 │   ├── enrichment/              DataFieldsMap, EventEnricher, LRU process correlator
+│   ├── sizedlru/                LRU cache bounded by entries and memory (correlator, identity cache)
 │   ├── consumer/
 │   │   ├── sigma/               Sigma rule loading, logsource routing, matching, throttling, match evidence
 │   │   └── ioc/                 Filename and C2 IOC matching
@@ -316,7 +317,7 @@ Fields: `Image`, `User`, `ProcessId`, `BpfCommand`, `BpfProgramType`,
 | go-sigma-rule-engine v0.3 | `third_party/go-sigma-rule-engine` | Sigma rule parsing and evaluation. Vendored copy of `github.com/markuskont/go-sigma-rule-engine` with Aurora patches (case-insensitive matching, rule-loading fixes, `not` semantics). Apache-2.0. |
 | logrus v1.9 | `github.com/sirupsen/logrus` | Structured logging. |
 | cobra v1.10 | `github.com/spf13/cobra` | CLI framework. |
-| golang-lru/v2 v2.0 | `github.com/hashicorp/golang-lru/v2` | LRU caches (correlator + user cache). |
+| golang-lru/v2 v2.0 | `github.com/hashicorp/golang-lru/v2` | LRU caches (user cache; `lib/sizedlru` builds on its `simplelru`). |
 | golang.org/x/time | `golang.org/x/time/rate` | Per-rule Sigma match throttling. |
 | yaml.v2 | `gopkg.in/yaml.v2` | `--config` file and Sigma rule parsing. |
 | gobwas/glob | `github.com/gobwas/glob` | Wildcard matching in the Sigma engine. |
@@ -659,15 +660,34 @@ misattributed.
 - go-sigma-rule-engine is public (Apache-2.0); upstream has been inactive since September 2023, so Aurora carries a patched copy in `third_party/`.
 - Its API is `Select(key)` + `Keywords()` on the event.
 
-### Why correlator caches process data in two places?
+### Who fills the correlator, and how big it gets
 
-The listener stores process data in the correlator during
-`parseExecEventDetails()`, AND the distributor stores it during
-`cacheProcessData()`. This is intentional redundancy -- the listener stores it
-immediately so that very rapid child processes can find their parent, while
-the distributor stores it after enrichment so the cached data includes any
-enricher modifications. The LRU nature means the second write just updates the
-same key.
+Only the eBPF listener stores process data in the correlator, in
+`parseExecEventDetails()`, before the event is handed on: the next exec record
+(a fast child) finds its parent, and so do children of processes whose events
+the agent drops (`--process-exclude`, canary). The distributor only reads the
+cache through the enrichment functions, which never change the cached fields.
+
+Command lines, images and working directories are controlled by whoever starts
+a process, so the cache is bounded by memory as well as by entries
+(`lib/sizedlru`): `--correlation-cache` entries (16384) within
+`--correlation-cache-mb` (64 MiB) of estimated heap. Ordinary entries take
+about 500 bytes, so the entry limit binds first; the byte budget only evicts
+early when the average entry exceeds 4 KiB, for instance when someone starts
+thousands of processes with 32 KiB arguments, which with an entry limit alone
+held about 640 MiB. Entries are never truncated, so `ParentCommandLine` keeps
+full fidelity. The estimate (`sizedlru.StringBytes`) includes Go's allocation
+rounding: a 32 KiB command line with the truncation marker occupies 40 KiB.
+The identity cache of the audit records (exe and auid per pid) uses the same
+type with a fixed 16 MiB budget. The user cache holds at most 256 short
+usernames and needs no byte bound.
+
+The agent also sets a soft Go memory limit at 80% of the lowest cgroup memory
+limit (`memory.max` or `memory.high` of its cgroup or an ancestor, or cgroup
+v1 `memory.limit_in_bytes`), so garbage alone cannot push it into the cgroup's
+OOM killer; the remaining 20% are for memory the cgroup charges but Go does not
+see (BPF maps and ring buffers, socket buffers). `GOMEMLIMIT` in the
+environment takes precedence.
 
 ### Logsource routing and the log source YAML files
 
@@ -745,9 +765,12 @@ sources (8 MB for exec, 4 MB for file/net). Overriding them would use
 
 ### Process termination tracking
 
-The correlator cache only grows (LRU evicts old entries). A
-`sched_process_exit` tracepoint would allow explicit cache cleanup and enable
-`process_termination` events for lifetime analysis.
+The correlator cache only grows up to its entry and memory bounds (LRU evicts
+old entries). It is keyed by pid alone, so after pid reuse a process that has
+not exec'd yet can be given the previous owner's data as its parent; keying by
+pid and start time would fix that. A `sched_process_exit` tracepoint would
+allow explicit cache cleanup and enable `process_termination` events for
+lifetime analysis.
 
 ---
 
