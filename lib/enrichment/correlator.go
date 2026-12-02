@@ -1,7 +1,7 @@
 package enrichment
 
 import (
-	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/Nextron-Labs/aurora-linux/lib/sizedlru"
 )
 
 // ProcessInfo stores cached data about a previously observed process.
@@ -13,19 +13,49 @@ type ProcessInfo struct {
 	CurrentDirectory string
 }
 
+// DefaultCorrelationCacheBytes is the default memory budget of the parent
+// process cache. Ordinary entries take a few hundred bytes, so 16384 of them
+// stay far below it; it only evicts early when the average entry exceeds
+// 4 KiB, such as when someone starts thousands of processes with 32 KiB
+// command lines.
+const DefaultCorrelationCacheBytes int64 = 64 << 20
+
+// processInfoBytes is the heap size of a ProcessInfo struct: 72 bytes on
+// 64-bit, allocated in the 80-byte size class.
+const processInfoBytes = 80
+
 // Correlator provides an LRU-based cross-event correlation cache for
-// parent process lookups.
+// parent process lookups, bounded by entry count and by memory.
 type Correlator struct {
-	cache *lru.Cache[uint32, *ProcessInfo]
+	cache *sizedlru.Cache[uint32, *ProcessInfo]
 }
 
-// NewCorrelator creates a new correlator with the given cache size.
-func NewCorrelator(size int) (*Correlator, error) {
-	cache, err := lru.New[uint32, *ProcessInfo](size)
+// NewCorrelator creates a correlator holding at most maxEntries processes
+// within DefaultCorrelationCacheBytes.
+func NewCorrelator(maxEntries int) (*Correlator, error) {
+	return NewCorrelatorWithBudget(maxEntries, DefaultCorrelationCacheBytes)
+}
+
+// NewCorrelatorWithBudget creates a correlator holding at most maxEntries
+// processes whose cached data takes at most about maxBytes of memory. The
+// least recently used processes are evicted first.
+func NewCorrelatorWithBudget(maxEntries int, maxBytes int64) (*Correlator, error) {
+	cache, err := sizedlru.New[uint32, *ProcessInfo](maxEntries, maxBytes, processInfoCost)
 	if err != nil {
 		return nil, err
 	}
 	return &Correlator{cache: cache}, nil
+}
+
+func processInfoCost(info *ProcessInfo) int64 {
+	if info == nil {
+		return 0
+	}
+	return processInfoBytes +
+		sizedlru.StringBytes(info.Image) +
+		sizedlru.StringBytes(info.CommandLine) +
+		sizedlru.StringBytes(info.User) +
+		sizedlru.StringBytes(info.CurrentDirectory)
 }
 
 // Store adds or updates process info in the correlation cache.
@@ -45,4 +75,9 @@ func (c *Correlator) Lookup(pid uint32) *ProcessInfo {
 // Len returns the current number of entries in the cache.
 func (c *Correlator) Len() int {
 	return c.cache.Len()
+}
+
+// Bytes returns the estimated memory held by the cached entries.
+func (c *Correlator) Bytes() int64 {
+	return c.cache.Bytes()
 }

@@ -98,6 +98,7 @@ func (a *Agent) Run() error {
 		"c2_iocs":           a.params.C2IOCPath,
 		"ringbuf_pages":     a.params.RingBufSizePages,
 		"correlation_cache": a.params.CorrelationCacheSize,
+		"correlation_mb":    a.params.CorrelationCacheMB,
 		"min_level":         a.params.MinLevel,
 		"sigma_no_collapse": a.params.SigmaNoCollapseWS,
 		"process_exclude":   a.params.ProcessExclude,
@@ -119,13 +120,14 @@ func (a *Agent) Run() error {
 	}
 
 	if !a.params.DryRun {
+		applyGoMemoryLimit("/proc/self/cgroup", "/sys/fs/cgroup")
 		if err := a.startPprofEndpoint(); err != nil {
 			return err
 		}
 	}
 
 	// Create correlator
-	a.correlator, err = enrichment.NewCorrelator(a.params.CorrelationCacheSize)
+	a.correlator, err = enrichment.NewCorrelatorWithBudget(a.params.CorrelationCacheSize, int64(a.params.CorrelationCacheMB)<<20)
 	if err != nil {
 		return fmt.Errorf("creating correlator: %w", err)
 	}
@@ -405,7 +407,6 @@ func (a *Agent) shutdown() {
 	}
 
 	var processed, sigmaMatches, iocMatches, lost uint64
-	var correlatorLen int
 	if a.dist != nil {
 		processed = a.dist.Processed()
 	}
@@ -418,19 +419,28 @@ func (a *Agent) shutdown() {
 	if a.listener != nil {
 		lost = a.listener.LostEvents()
 	}
-	if a.correlator != nil {
-		correlatorLen = a.correlator.Len()
-	}
 
 	fields := log.Fields{
 		"events_processed": processed,
 		"sigma_matches":    sigmaMatches,
 		"ioc_matches":      iocMatches,
 		"events_lost":      lost,
-		"correlator_size":  correlatorLen,
 	}
+	a.addCorrelatorStats(fields)
 	a.addAuditStats(fields)
 	log.WithFields(fields).Info("Final statistics")
+}
+
+// addCorrelatorStats reports the parent process cache's entries and the
+// memory they hold (an estimate, bounded by --correlation-cache-mb).
+func (a *Agent) addCorrelatorStats(fields log.Fields) {
+	var size int
+	var bytes int64
+	if a.correlator != nil {
+		size, bytes = a.correlator.Len(), a.correlator.Bytes()
+	}
+	fields["correlator_size"] = size
+	fields["correlator_bytes"] = bytes
 }
 
 // addAuditStats reports audit lines dropped as unparseable. events_lost only
@@ -516,18 +526,13 @@ func (a *Agent) reportStats(stop <-chan struct{}, done chan<- struct{}) {
 		if a.ioc != nil {
 			iocMatches = a.ioc.Matches()
 		}
-		correlatorLen := 0
-		if a.correlator != nil {
-			correlatorLen = a.correlator.Len()
-		}
-
 		fields := log.Fields{
 			"events_processed": processed,
 			"sigma_matches":    sigmaMatches,
 			"ioc_matches":      iocMatches,
 			"events_lost":      lost,
-			"correlator_size":  correlatorLen,
 		}
+		a.addCorrelatorStats(fields)
 		a.addAuditStats(fields)
 		if a.dnsSniffer != nil {
 			fields["dns_responses"], fields["dns_addresses"] = a.dnsSniffer.Stats()

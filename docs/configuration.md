@@ -63,9 +63,12 @@ The log file, TCP and UDP targets receive Sigma, IOC and tamper alerts.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--correlation-cache <n>` | `16384` | Entries in the parent process cache. |
+| `--correlation-cache <n>` | `16384` | Maximum entries in the parent process cache. |
+| `--correlation-cache-mb <n>` | `64` | Memory budget of the parent process cache in MiB. Least recently used entries are evicted beyond it, so long command lines cannot grow the cache past it. Ordinary hosts stay far below it with 16384 entries. |
 | `--sigma-no-collapse-ws` | on | Don't collapse whitespace when matching. Saves memory and CPU; set `=false` for the old behavior. |
 | `--ringbuf-size <pages>` | `2048` | Has no effect yet: the ring buffer sizes are fixed. Must be a power of two. |
+
+When its cgroup has a memory limit (the service's `MemoryMax=` or `MemoryHigh=`), Aurora sets a soft Go memory limit at 80% of it, so the garbage collector works harder before the kernel's OOM killer would stop the service. Set `GOMEMLIMIT` in the environment to choose the limit yourself.
 
 ## Config file
 
