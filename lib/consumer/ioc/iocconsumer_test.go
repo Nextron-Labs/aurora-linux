@@ -173,6 +173,52 @@ func TestC2IOCMatchesNetworkFieldsOnly(t *testing.T) {
 	}
 }
 
+// Inbound connections (Initiated false) carry the remote peer in SourceIp, as
+// Sysmon does; outbound ones carry the local address there.
+func TestC2IOCMatchesSourceIpOfInboundConnections(t *testing.T) {
+	c2IOCPath := filepath.Join(t.TempDir(), "c2-iocs.txt")
+	if err := os.WriteFile(c2IOCPath, []byte("203.0.113.5\n"), 0600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	matchLogger, out := testLogger()
+	consumer := New(Config{C2IOCPath: c2IOCPath, C2IOCRequired: true, Logger: matchLogger})
+	if err := consumer.Initialize(); err != nil {
+		t.Fatalf("Initialize() error = %v", err)
+	}
+
+	netEvent := func(initiated, src, dst string) *testEvent {
+		return &testEvent{
+			id:     provider.EventIdentifier{ProviderName: "LinuxEBPF", EventID: 3},
+			source: "LinuxEBPF:NetConnect",
+			ts:     time.Unix(1700000200, 0).UTC(),
+			fields: enrichment.DataFieldsMap{
+				"Initiated":     enrichment.NewStringValue(initiated),
+				"SourceIp":      enrichment.NewStringValue(src),
+				"DestinationIp": enrichment.NewStringValue(dst),
+			},
+		}
+	}
+	// Inbound from the C2 address to the local sshd: matches.
+	if err := consumer.HandleEvent(netEvent("false", "203.0.113.5", "192.168.1.1")); err != nil {
+		t.Fatal(err)
+	}
+	// Outbound: SourceIp is the local end and is not checked.
+	if err := consumer.HandleEvent(netEvent("true", "203.0.113.5", "192.168.1.1")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := consumer.Matches(); got != 1 {
+		t.Fatalf("Matches() = %d, want 1", got)
+	}
+	lines := decodeJSONLines(t, out)
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 IOC alert line, got %d", len(lines))
+	}
+	if got, _ := lines[0]["ioc_field"].(string); got != "SourceIp" {
+		t.Fatalf("ioc_field = %q, want SourceIp", got)
+	}
+}
+
 func TestC2IOCWithScoreParsing(t *testing.T) {
 	tmpDir := t.TempDir()
 	c2IOCPath := filepath.Join(tmpDir, "c2-iocs.txt")

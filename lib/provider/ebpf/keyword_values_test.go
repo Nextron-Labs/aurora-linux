@@ -47,7 +47,8 @@ func TestKeywordValuesPerEventType(t *testing.T) {
 	}
 
 	n := &ebpfEvent{id: provider.EventIdentifier{EventID: EventIDNetworkConnection},
-		fields: buildNetFieldsMap(1, 0, "/usr/bin/curl", "root", "10.0.0.2", 40000, "10.0.0.1", 443, "example.com", true)}
+		fields: buildNetFieldsMap(&netProcess{pid: 1, image: "/usr/bin/curl", user: "root"},
+			netConn{srcIP: "10.0.0.2", srcPort: 40000, dstIP: "10.0.0.1", dstPort: 443, dstHostname: "example.com", initiated: true})}
 	if got := n.KeywordValues(); len(got) != 0 {
 		t.Fatalf("network keyword values = %q, want none", got)
 	}

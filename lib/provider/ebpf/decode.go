@@ -105,8 +105,9 @@ const filePathBytes = 512
 // struct file_event: ts, pid, uid, dfd, open_flags, flags, filename_len, filename[512]
 const (
 	fileEventSize = 8 + 6*4 + filePathBytes
-	// struct net_event: ts, pid, uid, sport, dport, saddr[16], daddr[16], family, initiated, pad
-	netEventSize = 8 + 4 + 4 + 2 + 2 + 16 + 16 + 1 + 1 + 2
+	// struct net_event (aurora_net.h): ts, pid, uid, lport, rport, laddr[16],
+	// raddr[16], family, initiated, flags, pad
+	netEventSize = 8 + 4 + 4 + 2 + 2 + 16 + 16 + 1 + 1 + 1 + 1
 	// struct bpf_event: ts, pid, uid, cmd, prog_type, ret(s64), prog_name[16]
 	bpfEventSize = 8 + 4*4 + 8 + 16
 )
@@ -133,13 +134,14 @@ func decodeNetEvent(b []byte, e *bpfNetEvent) error {
 	e.TimestampNs = le.Uint64(b[0:])
 	e.Pid = le.Uint32(b[8:])
 	e.Uid = le.Uint32(b[12:])
-	e.Sport = le.Uint16(b[16:])
-	e.Dport = le.Uint16(b[18:])
-	copy(e.Saddr[:], b[20:36])
-	copy(e.Daddr[:], b[36:52])
+	e.LocalPort = le.Uint16(b[16:])
+	e.RemotePort = le.Uint16(b[18:])
+	copy(e.LocalAddr[:], b[20:36])
+	copy(e.RemoteAddr[:], b[36:52])
 	e.Family = b[52]
 	e.Initiated = b[53]
-	e.Pad = le.Uint16(b[54:])
+	e.Flags = b[54]
+	e.Pad = b[55]
 	return nil
 }
 
