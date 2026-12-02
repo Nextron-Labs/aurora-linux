@@ -6,12 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/consumer/sigma"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
+	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -180,6 +183,11 @@ func (c *Consumer) emitFilenameMatch(event provider.Event, field, value string, 
 		fields["ioc_false_positive_regex"] = entry.rawFalsePositive
 	}
 	addEventFields(fields, event)
+	fields[thorv3.PayloadField] = iocPayload(event, field, value, entry.score, thorv3.Signature{
+		Class:       thorv3.ClassFilenameIOC,
+		Rulename:    "Filename IOC",
+		Description: "Line " + strconv.Itoa(entry.line) + " of " + filepath.Base(strings.TrimSpace(c.cfg.FilenameIOCPath)) + ": " + entry.rawPattern,
+	}, "")
 
 	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields}
 	entryLog.Log(level, "IOC match")
@@ -203,9 +211,43 @@ func (c *Consumer) emitC2Match(event provider.Event, field, value string, entry 
 		"event_time":     event.Time().UTC().Format(time.RFC3339Nano),
 	}
 	addEventFields(fields, event)
+	fields[thorv3.PayloadField] = iocPayload(event, field, value, entry.score, thorv3.Signature{
+		Class:       thorv3.ClassC2IOC,
+		Rulename:    "C2 IOC",
+		Description: "Indicator " + entry.indicator + " from " + filepath.Base(strings.TrimSpace(c.cfg.C2IOCPath)),
+	}, entry.indicator)
 
 	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields}
 	entryLog.Log(level, "IOC match")
+}
+
+// iocPayload carries an IOC match to the THOR v3 formatter. pattern is the
+// plain text the IOC looks for, or empty when it is a regular expression.
+func iocPayload(event provider.Event, field, value string, score int, sig thorv3.Signature, pattern string) *thorv3.Payload {
+	// Aurora's alerts for the THOR format redact like the Sigma consumer does,
+	// which also masks credentials in arguments and headers.
+	raw := make(map[string]string, 24)
+	event.ForEach(func(key, v string) { raw[key] = v })
+	clean := sigma.RedactFields(raw)
+	if redacted, ok := clean[field]; ok {
+		value = redacted
+	} else {
+		value = sanitizeFieldForLogging(field, value)
+	}
+	sig.Score = score
+	return &thorv3.Payload{
+		Module:    "IOC",
+		Message:   "IOC match: " + sig.Rulename,
+		EventTime: event.Time(),
+		EventID:   event.ID().EventID,
+		Fields:    clean,
+		Score:     score,
+		Reasons: []thorv3.Reason{{
+			Summary:   sig.Rulename + " matched " + field,
+			Signature: sig,
+			Matches:   []thorv3.Match{{Field: field, Pattern: pattern, Value: value}},
+		}},
+	}
 }
 
 func addEventFields(fields log.Fields, event provider.Event) {

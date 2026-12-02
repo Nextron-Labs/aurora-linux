@@ -10,6 +10,20 @@ const (
 	outputFormatJSON   = "json"
 )
 
+// JSON layouts, selected with --json-format.
+const (
+	jsonFormatAurora = "aurora"
+	jsonFormatThorV3 = "thor-v3"
+)
+
+func validateJSONFormat(value string) error {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", jsonFormatAurora, jsonFormatThorV3:
+		return nil
+	}
+	return fmt.Errorf("--json-format: unsupported format %q (allowed: %s, %s)", value, jsonFormatAurora, jsonFormatThorV3)
+}
+
 func validateConfiguredOutputFormat(flagName string, value string) error {
 	if strings.TrimSpace(value) == "" {
 		return nil

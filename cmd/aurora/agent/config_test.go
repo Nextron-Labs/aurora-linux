@@ -106,3 +106,23 @@ func TestApplyConfigFileRejectsUnknownKey(t *testing.T) {
 		t.Fatal("ApplyConfigFile() expected strict YAML parsing error")
 	}
 }
+
+func TestApplyConfigFileSetsJSONFormat(t *testing.T) {
+	for _, tc := range []struct{ yaml, want string }{
+		{"json-format: aurora\n", "aurora"},
+		{"json-format: thor-v3\n", "thor-v3"},
+		{"json: true\n", "thor-v3"}, // not set: the default stays
+	} {
+		cfgPath := filepath.Join(t.TempDir(), "aurora.yml")
+		if err := os.WriteFile(cfgPath, []byte(tc.yaml), 0600); err != nil {
+			t.Fatal(err)
+		}
+		params := DefaultParameters()
+		if err := ApplyConfigFile(cfgPath, &params); err != nil {
+			t.Fatalf("%q: %v", tc.yaml, err)
+		}
+		if params.JSONFormat != tc.want {
+			t.Errorf("%q: JSONFormat = %q, want %q", tc.yaml, params.JSONFormat, tc.want)
+		}
+	}
+}

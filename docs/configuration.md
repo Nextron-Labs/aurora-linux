@@ -35,6 +35,7 @@ If a default IOC file is missing, Aurora warns and runs without it. If a file yo
 | Flag | Default | Description |
 |---|---|---|
 | `--json` | off | JSON output instead of text. |
+| `--json-format` | `thor-v3` | Layout of JSON output: `thor-v3` for the [THOR JSON log format 3.0.0](#thor-v3-output), or `aurora` for the layout earlier versions wrote. |
 | `-l, --logfile <path>` | off | Also write alerts to this file. Its folder must exist. |
 | `--logfile-format` | `syslog`, or `json` with `--json` | `syslog` or `json`. |
 | `--tcp-target <host:port>` | off | Send alerts over TCP. |
@@ -88,7 +89,172 @@ The systemd service doesn't use a config file. It takes its flags from `/opt/aur
 
 ## Alert format
 
-A complete Sigma alert in JSON (`--json`):
+JSON output (`--json`) uses the [THOR JSON log format 3.0.0](#thor-v3-output) by default. A complete Sigma alert:
+
+```json
+{
+  "ancestors": null,
+  "derivatives": null,
+  "log_version": "v3.0.0",
+  "message": "Sigma match: Decode Base64 Encoded Text",
+  "meta": {
+    "event_id": "887f812c-4d55-4aec-bc89-75d94d819795",
+    "hostname": "web01",
+    "level": "Notice",
+    "module": "Sigma",
+    "scan_id": "S-pSxgCmyvvfs",
+    "time": "2026-11-30T12:00:00.018417Z"
+  },
+  "reason_count": 1,
+  "reasons": [
+    {
+      "matched": [
+        {
+          "context": {
+            "data": "base64 -d /tmp/encoded_payload.b64",
+            "encoding": "plain"
+          },
+          "data": {
+            "data": "-d",
+            "encoding": "plain"
+          },
+          "field": "/command",
+          "offset": 7
+        },
+        {
+          "context": {
+            "data": "/usr/bin/base64",
+            "encoding": "plain"
+          },
+          "data": {
+            "data": "/base64",
+            "encoding": "plain"
+          },
+          "field": "/image/path",
+          "offset": 8
+        }
+      ],
+      "signature": {
+        "author": "Daniil Yugoslavskiy, oscd.community",
+        "date": "2021-11-27",
+        "description": "Detects usage of base64 utility to decode arbitrary base64-encoded text",
+        "false_positives": [
+          "Legitimate activities"
+        ],
+        "id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
+        "kind": "Sigma Rule",
+        "origin": "custom",
+        "reference": [
+          "https://github.com/redcanaryco/atomic-red-team/blob/f339e7da7d05f6057fdfcdd3742bfcf365fee2a9/atomics/T1027/T1027.md"
+        ],
+        "rule_name": "Decode Base64 Encoded Text",
+        "score": 40,
+        "tags": [
+          "attack.stealth",
+          "attack.t1027"
+        ]
+      },
+      "summary": "Sigma rule Decode Base64 Encoded Text (selection)",
+      "type": "reason"
+    }
+  ],
+  "score": 40,
+  "subject": {
+    "command": "base64 -d /tmp/encoded_payload.b64",
+    "connection_count": 0,
+    "connections": [],
+    "created": "2026-11-30T12:00:00.018417Z",
+    "handles": [],
+    "image": {
+      "exists": "unknown",
+      "extension": "",
+      "path": "/usr/bin/base64",
+      "type": "file"
+    },
+    "listen_ports": null,
+    "name": "base64",
+    "owner": "root",
+    "parent_info": {
+      "command": "bash",
+      "exe": "/usr/bin/bash",
+      "pid": 8400
+    },
+    "pid": 8421,
+    "session": "0",
+    "threads": [],
+    "tree": null,
+    "type": "process"
+  },
+  "type": "THOR assessment"
+}
+```
+
+- **`score`** and **`meta.level`** follow the rule's level, see [Score and level](#score-and-level).
+- **`subject`** is the object the event is about; its type depends on the event source, see [Subjects](#subjects).
+- **`reasons`** has one entry for each detection item of the rule that matched, named in `summary`. `matched` shows the event values, see [Reasons](#reasons).
+- **Secrets** in command lines (passwords, tokens) are redacted.
+
+Other alert types:
+
+- **IOC alerts** are `THOR assessment` events from the module `IOC`. The signature `kind` is `Filename IOC` or `Domain IOC` and `score` is the IOC's score. See [Detection](detection.md#ioc-matching).
+- **Tamper alerts** are logged as `THOR message` events with the fields `alert_type=tamper`, `tamper_kind`, `tamper_severity` and the actor's pid, executable and command line. See [Anti-tamper](anti-tamper.md).
+
+## THOR v3 output
+
+JSON output uses the [THOR JSON log format, version 3.0.0](https://github.com/NextronSystems/jsonlog), so that Aurora and THOR logs share one structure. It applies wherever Aurora writes JSON: standard output with `--json`, and the log file, TCP and UDP outputs with the `json` format. `--json-format aurora` selects the layout that earlier versions of Aurora wrote, see [Aurora layout](#aurora-layout---json-format-aurora).
+
+Every line is one event with `"log_version": "v3.0.0"`:
+
+- **`THOR assessment`** for a Sigma or IOC match. It has `meta`, `message`, `score`, `subject` (the object the event is about), `reasons`, `reason_count`, `ancestors` and `derivatives`, and `issues` when something was cut.
+- **`THOR message`** for everything else Aurora logs (start-up, rule loading, statistics, warnings). The former log fields are in `fields`.
+
+`meta` holds `time`, `level`, `module` (`Sigma`, `IOC` or `Aurora`), `scan_id` (one per run of Aurora), `event_id` (a UUID) and `hostname`.
+
+### Score and level
+
+Sigma rules have a level, not a score, so each level gets the lowest score that Aurora's IOC levels already map to it. `meta.level` follows the score with THOR's default thresholds.
+
+| Sigma level | `score` | `meta.level` |
+|---|---|---|
+| critical | 90 | Alert |
+| high | 75 | Alert |
+| medium | 60 | Warning |
+| low | 40 | Notice |
+| informational | 20 | Info |
+
+An IOC match uses its own score from the IOC file with the same thresholds: 75 and up is `Alert`, 60 and up `Warning`, 40 and up `Notice`, anything lower `Info`. For a Sigma rule with an unknown level the score is 20.
+
+### Subjects
+
+The subject types of the THOR log are fixed, so each Aurora event source uses the closest one.
+
+| Aurora event | `subject.type` | Notes |
+|---|---|---|
+| Process creation | `process` | Image, command line, user, parent, session (`LogonId`). `created` is the event time. `CurrentDirectory` has no place in a process and is left out. |
+| Network connection | `process` | The process with one entry in `connections`; its `status` is `SYN_SENT` for an outbound connection (`Initiated` is true) and `ESTABLISHED` for an inbound one. `DestinationHostname` has no place, so a Domain IOC match carries the host name only in `matched`. |
+| File creation | `file` | The creating process is the file's `ancestors` entry. |
+| BPF program load | `eBPF program` | The loading process is the `ancestors` entry. |
+| auditd-style record | `audit log entry` | Every field of the record is in `entry`. |
+| Syslog line | `log line` | Only the line itself; `program`, `pid` and the other parsed fields have no place. |
+
+Only a process creation event happens when its process starts. For a connection, a file or a BPF event the process's `created` is the zero time (`0001-01-01T00:00:00Z`), meaning unknown. A process whose executable is not known (one that has already exited) has an `image` with an empty `path`.
+
+### Reasons
+
+A Sigma match has one reason for each detection item of the rule that matched (such as `selection_files` or `selection_chage`); the item is named in the reason's `summary`. A reason's `signature` carries the rule: `rule_name`, `id`, `author`, `description`, `date` (the rule's modified date), `tags`, `reference`, `false_positives`, `score`, `kind` (`Sigma Rule`, `Filename IOC` or `Domain IOC`) and `origin` (`custom`, because rules and IOC files are supplied by the user).
+
+`matched` lists the event values that satisfied the item. When the rule looks for a plain token, `data` is that token and `context` the full value, with its `offset`; otherwise `data` is the whole value. `field` is a JSON pointer into the subject, for example `/command` or `/entry/name`. It is left out for an event field that the subject type has no place for.
+
+Secrets in matched values and subjects are redacted the same way as in the `aurora` format. At most 10 reasons, with 30 matched strings each and values up to 256 characters, are written. `reason_count` holds the real total, and an entry in `issues` with the category `truncated` marks anything that was cut.
+
+### Not in this format yet
+
+- **Tamper alerts**, which are logged as plain `THOR message` events with their fields, not as assessments.
+- **Events from a real auditd log** (`--audit-mode auditd`) also use the `audit log entry` subject, like the records Aurora builds itself.
+
+### Aurora layout (`--json-format aurora`)
+
+A complete Sigma alert in the layout that Aurora wrote before THOR v3 became the default:
 
 ```json
 {
@@ -103,6 +269,7 @@ A complete Sigma alert in JSON (`--json`):
     "Image": ["/base64"]
   },
   "sigma_match_strings": ["'-d' in CommandLine", "'/base64' in Image"],
+  "sigma_match_selections": ["selection"],
   "rule_id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "rule_title": "Decode Base64 Encoded Text",
   "rule_level": "low",
@@ -129,6 +296,7 @@ A complete Sigma alert in JSON (`--json`):
 ```
 
 - **`sigma_*`** fields say which rule matched and why.
+- **`sigma_match_selections`** names the detection items of the rule that matched (for example `selection_files`). Items under `not` are never listed.
 - **`rule_*`** fields carry the rule's metadata.
 - **All other fields** come from the event. An event field whose name collides with an alert field gets an `event_` prefix.
 - **Secrets** in command lines (passwords, tokens) are redacted.

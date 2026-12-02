@@ -78,6 +78,7 @@ func main() {
 	flags.StringVar(&params.UDPFormat, "udp-format", "", "Format for logs sent via UDP (syslog or json)")
 	flags.StringVar(&params.UDPTarget, "udp-target", "", "Send logs to this UDP address (host:port)")
 	flags.BoolVar(&params.JSONOutput, "json", false, "Enable JSON output format")
+	flags.StringVar(&params.JSONFormat, "json-format", params.JSONFormat, "Layout of JSON output: thor-v3 (THOR JSON log format 3.0.0, shared with other Nextron products) or aurora (the layout used before)")
 	flags.IntVar(&params.RingBufSizePages, "ringbuf-size", params.RingBufSizePages, "Ring buffer size in pages (must be power of 2; currently informational)")
 	flags.IntVar(&params.CorrelationCacheSize, "correlation-cache", params.CorrelationCacheSize, "LRU cache size for parent process correlation")
 	flags.Float64Var(&params.ThrottleRate, "throttle-rate", params.ThrottleRate, "Max Sigma matches per rule per second")
@@ -136,6 +137,8 @@ func applyCLIOverrides(set *pflag.FlagSet, dst *agent.Parameters, cli agent.Para
 			dst.C2IOCPath = cli.C2IOCPath
 		case "logfile":
 			dst.LogFile = cli.LogFile
+		case "json-format":
+			dst.JSONFormat = cli.JSONFormat
 		case "logfile-format":
 			dst.LogFileFormat = cli.LogFileFormat
 		case "low-prio":

@@ -119,7 +119,7 @@ func looksLikeAuroraAlert(m string) bool {
 				return true
 			}
 		}
-		return false
+		return looksLikeThorAlert(obj, msg)
 	}
 	if loc := textLogPrefix.FindStringIndex(m); loc != nil {
 		m = m[loc[1]:]
@@ -442,4 +442,41 @@ func (p *Provider) followJournal(callback func(provider.Event)) {
 		}
 		time.Sleep(2 * time.Second) // journalctl exited unexpectedly: restart
 	}
+}
+
+// looksLikeThorAlert reports whether a JSON object is one of Aurora's alerts
+// in the THOR v3 format: a Sigma or IOC "THOR assessment", or a tamper alert
+// as a "THOR message". As with the other shapes, the whole object must have
+// the shape; a marker inside some other event is not enough.
+//
+// The check deliberately does not tie an alert to this run (scan_id) or this
+// host: two Aurora instances that log into the same file or journal would then
+// ingest each other's alerts, and re-ingesting an alert re-triggers the rule
+// that produced it. The price is that a line that imitates the shape is
+// skipped, as it was with the earlier alert layout.
+func looksLikeThorAlert(obj map[string]json.RawMessage, msg string) bool {
+	var typ string
+	if json.Unmarshal(obj["type"], &typ) != nil {
+		return false
+	}
+	var meta struct {
+		Module string `json:"module"`
+	}
+	_ = json.Unmarshal(obj["meta"], &meta)
+	if _, ok := obj["log_version"]; !ok {
+		return false
+	}
+	switch typ {
+	case "THOR assessment":
+		return (meta.Module == "Sigma" && strings.HasPrefix(msg, "Sigma match")) ||
+			(meta.Module == "IOC" && strings.HasPrefix(msg, "IOC match"))
+	case "THOR message":
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(obj["fields"], &fields) != nil {
+			return false
+		}
+		_, hasAlertType := fields["alert_type"]
+		return meta.Module == "Aurora" && hasAlertType && strings.HasPrefix(msg, "Aurora tamper alert: ")
+	}
+	return false
 }

@@ -74,6 +74,25 @@ func TestCloseLogFileIsIdempotent(t *testing.T) {
 }
 
 func TestConfigureLoggingJSONSplitsDiagnosticsAndNDJSON(t *testing.T) {
+	t.Run("thor-v3 (default)", func(t *testing.T) {
+		testJSONSplitsDiagnosticsAndNDJSON(t, "", func(p map[string]interface{}) string {
+			fields, _ := p["fields"].(map[string]interface{})
+			got, _ := fields["sigma_rule"].(string)
+			return got
+		})
+	})
+	t.Run("aurora", func(t *testing.T) {
+		testJSONSplitsDiagnosticsAndNDJSON(t, "aurora", func(p map[string]interface{}) string {
+			got, _ := p["sigma_rule"].(string)
+			return got
+		})
+	})
+}
+
+// testJSONSplitsDiagnosticsAndNDJSON checks that diagnostics go to stderr and
+// match output to stdout, one JSON object per line. sigmaRule extracts the
+// sigma_rule field from a line in the layout under test.
+func testJSONSplitsDiagnosticsAndNDJSON(t *testing.T, jsonFormat string, sigmaRule func(map[string]interface{}) string) {
 	standard := log.StandardLogger()
 	origOut := standard.Out
 	origFormatter := standard.Formatter
@@ -109,6 +128,9 @@ func TestConfigureLoggingJSONSplitsDiagnosticsAndNDJSON(t *testing.T) {
 
 	params := DefaultParameters()
 	params.JSONOutput = true
+	if jsonFormat != "" {
+		params.JSONFormat = jsonFormat
+	}
 
 	a := New(params)
 	matchLogger, err := a.configureLogging()
@@ -147,7 +169,7 @@ func TestConfigureLoggingJSONSplitsDiagnosticsAndNDJSON(t *testing.T) {
 	if !strings.Contains(stderrText, "diagnostic line") {
 		t.Fatalf("expected diagnostics in stderr, got %q", stderrText)
 	}
-	if strings.Contains(stderrText, `"sigma_rule"`) {
+	if strings.Contains(stderrText, "sigma_rule") {
 		t.Fatalf("NDJSON leaked into stderr: %q", stderrText)
 	}
 	if !strings.HasSuffix(stderrText, "\n") {
@@ -180,7 +202,7 @@ func TestConfigureLoggingJSONSplitsDiagnosticsAndNDJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &payload); err != nil {
 		t.Fatalf("stdout line is not valid JSON: %v (line=%q)", err, lines[0])
 	}
-	if got, _ := payload["sigma_rule"].(string); got != "rule-1" {
+	if got := sigmaRule(payload); got != "rule-1" {
 		t.Fatalf("stdout JSON sigma_rule = %q, want rule-1", got)
 	}
 	if got, _ := payload["message"].(string); got != "Sigma match" {

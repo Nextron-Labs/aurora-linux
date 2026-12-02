@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
+	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
 	sigma "github.com/Nextron-Labs/aurora-linux/third_party/go-sigma-rule-engine"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/time/rate"
@@ -84,6 +85,8 @@ var (
 	attachedPasswordPattern = regexp.MustCompile(`(?i)(\b(?:mysql\w*|mariadb\w*)\b.*?\s-p)([^\s"'` + "`" + `]\S*)`)
 	// sshpass -p SECRET, redis-cli -a SECRET
 	toolPasswordPattern = regexp.MustCompile(`(?i)(\b(?:sshpass\s+-p|redis-cli\b.*?\s-a)\s+)(\S+)`)
+	// curl --cookie session=SECRET / -b SECRET / --oauth2-bearer SECRET
+	curlSecretFlagPattern = regexp.MustCompile(`(?i)(\bcurl\b.*?\s(?:-b|--cookie|--oauth2-bearer)(?:\s+|=))("[^"]*"|'[^']*'|\S+)`)
 )
 
 // Config holds configuration for the Sigma consumer.
@@ -332,14 +335,16 @@ func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 		fields["sigma_tags"] = result.Tags
 	}
 	s.addRuleMetadataFields(fields, lookupKey)
-	s.addMatchEvidenceFields(fields, lookupKey, event)
+	matches := s.addMatchEvidenceFields(fields, lookupKey, event)
 
 	// Add all event data fields (secrets redacted)
 	raw := make(map[string]string, 24)
 	event.ForEach(func(key, value string) { raw[key] = value })
 	redactArgv(raw)
+	clean := make(map[string]string, len(raw))
 	for key, value := range raw {
 		value = sanitizeFieldForLogging(key, value)
+		clean[key] = value
 
 		if _, exists := fields[key]; exists {
 			key = "event_" + key
@@ -349,6 +354,9 @@ func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 		}
 		fields[key] = value
 	}
+
+	// The same alert for the THOR v3 output format.
+	fields[thorv3.PayloadField] = s.thorPayload(event, lookupKey, ruleLevel, clean, matches)
 
 	logLevel := sigmaRuleLevelToLogLevel(ruleLevel)
 	if s.logger != nil {
@@ -385,6 +393,7 @@ func redactSecrets(v string) string {
 	v = userPassFlagPattern.ReplaceAllString(v, `$1$2[REDACTED]`)
 	v = attachedPasswordPattern.ReplaceAllString(v, `$1[REDACTED]`)
 	v = toolPasswordPattern.ReplaceAllString(v, `$1[REDACTED]`)
+	v = curlSecretFlagPattern.ReplaceAllString(v, `$1[REDACTED]`)
 	v = replaceSecretValue(envSecretPattern, v)
 	v = replaceSecretValue(cmdlineFlagSecretPattern, v)
 	v = replaceSecretValue(cmdlineInlineSecretPattern, v)
@@ -435,7 +444,10 @@ var (
 	nextArgSecretFlags = map[string]map[string]bool{
 		"sshpass":   {"-p": true},
 		"redis-cli": {"-a": true},
-		"curl":      {"-u": true, "--user": true, "--proxy-user": true},
+		"curl": {
+			"-u": true, "--user": true, "--proxy-user": true,
+			"-b": true, "--cookie": true, "--oauth2-bearer": true,
+		},
 		"wget":      {"--password": true, "--http-password": true, "--ftp-password": true},
 		"smbclient": {"-U": true},
 	}
@@ -642,4 +654,23 @@ func eventCategory(id uint16) (category string, routed bool) {
 		return "", true
 	}
 	return "", false
+}
+
+// thorPayload carries a Sigma match to the THOR v3 formatter.
+func (s *SigmaConsumer) thorPayload(event provider.Event, lookupKey, ruleLevel string, clean map[string]string, matches []fieldPatternMatch) *thorv3.Payload {
+	title := ""
+	var reasons []thorv3.Reason
+	if meta, ok := s.ruleMeta[lookupKey]; ok {
+		title = meta.Title
+		reasons = thorReasons(meta, matches, clean)
+	}
+	return &thorv3.Payload{
+		Module:    "Sigma",
+		Message:   "Sigma match: " + title,
+		EventTime: event.Time(),
+		EventID:   event.ID().EventID,
+		Fields:    clean,
+		Score:     thorv3.ScoreForSigmaLevel(ruleLevel),
+		Reasons:   reasons,
+	}
 }

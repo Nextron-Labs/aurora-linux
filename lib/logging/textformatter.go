@@ -34,6 +34,9 @@ func (f *TextFormatter) Format(entry *log.Entry) ([]byte, error) {
 	// Sort field keys for consistent output
 	keys := make([]string, 0, len(entry.Data))
 	for k := range entry.Data {
+		if isInternalField(k) {
+			continue
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)

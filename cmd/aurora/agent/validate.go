@@ -103,6 +103,9 @@ func ValidateParameters(params Parameters) error {
 			return fmt.Errorf("logfile directory %q must be a directory", logDir)
 		}
 	}
+	if err := validateJSONFormat(params.JSONFormat); err != nil {
+		return err
+	}
 	if err := validateConfiguredOutputFormat("--logfile-format", params.LogFileFormat); err != nil {
 		return err
 	}

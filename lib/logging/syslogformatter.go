@@ -55,6 +55,9 @@ func (f *SyslogFormatter) Format(entry *log.Entry) ([]byte, error) {
 
 	keys := make([]string, 0, len(entry.Data))
 	for k := range entry.Data {
+		if isInternalField(k) {
+			continue
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)

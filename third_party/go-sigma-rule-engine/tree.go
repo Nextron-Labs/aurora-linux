@@ -4,6 +4,7 @@ package sigma
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/gobwas/glob"
 )
@@ -36,6 +37,17 @@ func (t Tree) Eval(e Event) (*Result, bool) {
 	}
 	return nil, false
 }
+
+// NamedBranch labels the branch built for one detection item (for example
+// "selection_files") so that a match can say which items it came from. It
+// matches exactly like the branch it wraps.
+type NamedBranch struct {
+	Name string
+	B    Branch
+}
+
+// Match implements Matcher
+func (n NamedBranch) Match(e Event) (bool, bool) { return n.B.Match(e) }
 
 // NewTree parses rule handle into an abstract syntax tree
 func NewTree(r RuleHandle) (*Tree, error) {
@@ -84,7 +96,7 @@ func newBranch(d Detection, t []Item, depth int, noCollapseWS bool) (Branch, err
 			if err != nil {
 				return nil, err
 			}
-			and = append(and, newNodeNotIfNegated(b, negated))
+			and = append(and, newNodeNotIfNegated(NamedBranch{Name: item.Val, B: b}, negated))
 			negated = false
 		case TokKeywordAnd:
 			// no need to do anything special here
@@ -189,12 +201,13 @@ func extractGroup(rx <-chan Item) []Item {
 }
 
 func extractAndBuildBranches(d Detection, g *glob.Glob, noCollapseWS bool) ([]Branch, error) {
-	vals, err := extractWildcardIdents(d, g)
+	idents, err := extractWildcardIdents(d, g)
 	if err != nil {
 		return nil, err
 	}
-	rules := make(NodeSimpleAnd, len(vals))
-	for i, v := range vals {
+	rules := make(NodeSimpleAnd, len(idents))
+	for i, id := range idents {
+		v := id.val
 		// Aurora patch: a "selection_*" ident holding plain strings is a
 		// keyword list, not a field selection.
 		kind := identSelection
@@ -205,21 +218,27 @@ func extractAndBuildBranches(d Detection, g *glob.Glob, noCollapseWS bool) ([]Br
 		if err != nil {
 			return nil, err
 		}
-		rules[i] = b
+		rules[i] = NamedBranch{Name: id.key, B: b}
 	}
 	return rules, nil
 }
 
-func extractWildcardIdents(d Detection, g *glob.Glob) ([]interface{}, error) {
+type namedIdent struct {
+	key string
+	val interface{}
+}
+
+func extractWildcardIdents(d Detection, g *glob.Glob) ([]namedIdent, error) {
 	if g == nil {
 		return nil, fmt.Errorf("passed glob was nil (failed to compile)")
 	}
-	rules := make([]interface{}, 0)
+	rules := make([]namedIdent, 0)
 	for k, v := range d {
 		if (*g).Match(k) {
-			rules = append(rules, v)
+			rules = append(rules, namedIdent{key: k, val: v})
 		}
 	}
+	sort.Slice(rules, func(i, j int) bool { return rules[i].key < rules[j].key })
 	if len(rules) == 0 {
 		return nil, fmt.Errorf("ident did not match any values")
 	}
@@ -233,7 +252,7 @@ func extractAllToRules(d Detection, noCollapseWS bool) ([]Branch, error) {
 		if err != nil {
 			return nil, err
 		}
-		rules = append(rules, b)
+		rules = append(rules, NamedBranch{Name: k, B: b})
 	}
 	return rules, nil
 }

@@ -128,3 +128,32 @@ func TestApplyCLIOverridesAllowsDisablingSigmaNoCollapseWS(t *testing.T) {
 		t.Fatal("SigmaNoCollapseWS should be overridden to false from CLI")
 	}
 }
+
+func TestApplyCLIOverridesJSONFormat(t *testing.T) {
+	flags := pflag.NewFlagSet("test", pflag.ContinueOnError)
+	cli := agent.DefaultParameters()
+	flags.StringVar(&cli.JSONFormat, "json-format", cli.JSONFormat, "")
+
+	// The flag is not given: a format from the config file stays.
+	if err := flags.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	dst := agent.DefaultParameters()
+	dst.JSONFormat = "aurora"
+	applyCLIOverrides(flags, &dst, cli)
+	if dst.JSONFormat != "aurora" {
+		t.Fatalf("JSONFormat = %q, want the config value aurora", dst.JSONFormat)
+	}
+
+	// The flag is given: it wins over the config file.
+	flags = pflag.NewFlagSet("test", pflag.ContinueOnError)
+	cli = agent.DefaultParameters()
+	flags.StringVar(&cli.JSONFormat, "json-format", cli.JSONFormat, "")
+	if err := flags.Parse([]string{"--json-format", "thor-v3"}); err != nil {
+		t.Fatal(err)
+	}
+	applyCLIOverrides(flags, &dst, cli)
+	if dst.JSONFormat != "thor-v3" {
+		t.Fatalf("JSONFormat = %q, want the CLI value thor-v3", dst.JSONFormat)
+	}
+}
