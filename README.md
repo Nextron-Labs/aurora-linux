@@ -6,8 +6,6 @@ Real-time Sigma and IOC detection for Linux, built on eBPF.
 
 Aurora Linux watches processes, files, network connections and the kernel through eBPF. It matches every event against the [SigmaHQ](https://github.com/SigmaHQ/sigma) Linux rules and IOC lists, and writes alerts as text or JSON. One binary, no kernel module, no auditd.
 
-![Aurora Linux architecture: eBPF programs in the kernel feed the eBPF listener and the audit records provider; with the optional syslog reader they pass through enrichment to the Sigma engine and the IOC matcher, whose alerts go to stdout, a log file or TCP/UDP](docs/aurora-architecture.png)
-
 ## Highlights
 
 - **Sigma rules in real time.** Runs the SigmaHQ `rules/linux` folder as is: process, file and network rules.
