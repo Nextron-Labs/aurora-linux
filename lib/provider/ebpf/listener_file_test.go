@@ -54,6 +54,9 @@ func TestFileTargetName(t *testing.T) {
 		// Legacy walk stopped early: rules anchored at "/etc/cron.d/" must
 		// not match the remainder of /home/u/a/b/c/d/etc/cron.d/evil.
 		{"/etc/cron.d/evil", ".../etc/cron.d/evil", fileFlagKernelPath | fileFlagPartial, false},
+		// A path longer than the record keeps its end, cut inside a
+		// component: the fragment is dropped.
+		{"ng-directory-name/x/evil.sh", ".../x/evil.sh", fileFlagKernelPath | fileFlagPartial, false},
 		// Tracepoint fallback: the name as the process passed it.
 		{"rel.txt", "/resolved/rel.txt", 0, true},
 	}

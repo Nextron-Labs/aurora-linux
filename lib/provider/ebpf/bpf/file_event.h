@@ -34,7 +34,10 @@
 
 // file_event.flags; MUST match fileFlag* in listener_file.go.
 #define FILE_F_KERNEL_PATH 1 // filename is the absolute path resolved in-kernel
-#define FILE_F_PARTIAL     2 // ... but the walk stopped before the root (legacy kernels)
+// ... but only its end: the walk stopped before the root (legacy kernels,
+// very deep paths) or the path was longer than filename. The first
+// component may be cut.
+#define FILE_F_PARTIAL     2
 // Tracepoints: the returned fd could not be checked, so the event is sent
 // anyway (informational; userland treats it alike).
 #define FILE_F_UNVERIFIED  4

@@ -31,6 +31,8 @@
 //
 // Built twice like audit_hooks.c: default (bpf_loop path walk, 5.17+) and
 // -DAURORA_LEGACY (8 unrolled steps; deeper paths are flagged partial).
+// Paths longer than the record (511 bytes) keep their end and are flagged
+// partial too.
 // Where neither loads or attaches, userland falls back to file_monitor.c.
 
 //go:build ignore
@@ -73,8 +75,10 @@ int BPF_PROG(file_create_hook, struct file *file)
 	e->flags = FILE_F_KERNEL_PATH;
 
 	__u32 complete = 0;
-	e->filename_len = ap_resolve(BPF_CORE_READ(file, f_path.mnt), BPF_CORE_READ(file, f_path.dentry),
-				     NULL, e->filename, FILE_PATH, &complete);
+	// A path longer than the record keeps its end: the file name is what
+	// rules and IOCs test.
+	e->filename_len = ap_resolve_tail(BPF_CORE_READ(file, f_path.mnt), BPF_CORE_READ(file, f_path.dentry),
+					  NULL, e->filename, FILE_PATH, &complete);
 	if (e->filename_len == 0) {
 		file_count_lost();
 		return 0;

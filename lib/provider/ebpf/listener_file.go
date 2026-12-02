@@ -3,6 +3,7 @@ package ebpf
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -21,14 +22,15 @@ import (
 // file_event.flags (FILE_F_* in bpf/file_event.h).
 const (
 	fileFlagKernelPath = 1 // Filename is the absolute path resolved in-kernel
-	fileFlagPartial    = 2 // ... but the walk stopped before the root
+	fileFlagPartial    = 2 // ... but only its end (walk stopped early, or path too long)
 )
 
 const (
 	fileHookProgram = "file_create_hook"
 	// partialPathPrefix marks a TargetFilename whose leading directories
-	// are missing (legacy kernels, very deep paths), so that rules
-	// anchored at the start of the path cannot match the remainder.
+	// are missing (legacy kernels, very deep paths, paths longer than the
+	// record), so that rules anchored at the start of the path cannot
+	// match the remainder.
 	partialPathPrefix = "..."
 )
 
@@ -145,6 +147,12 @@ func fileTargetName(raw *bpfFileEvent, resolve func(pid uint32, name string, dfd
 	case raw.Flags&fileFlagKernelPath == 0:
 		return resolve(raw.Pid, name, raw.Dfd)
 	case raw.Flags&fileFlagPartial != 0:
+		// A path longer than the record was cut at a byte, not at a
+		// component: drop the fragment, so that it is not mistaken for a
+		// whole directory name.
+		if i := strings.IndexByte(name, '/'); i > 0 {
+			name = name[i:]
+		}
 		return partialPathPrefix + name
 	default:
 		return name

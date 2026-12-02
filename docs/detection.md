@@ -55,7 +55,7 @@ Where the kernel cannot attach that hook (see [Kernel support](#kernel-support))
 
 Not reported in either mode: files created without an open, by `mknod` with `S_IFREG`, and `O_TMPFILE` files given a name with `linkat`. Renames and hard links are not creations.
 
-On x86-64 kernels 5.8 to 5.16 the path is built in at most 8 steps. A deeper path keeps its last components and starts with `...`, for example `.../.cache/app/x/y/z/file`, so rules that test the start of the path do not match the rest.
+On x86-64 kernels 5.8 to 5.16 the path is built in at most 8 steps. A deeper path keeps its last components and starts with `...`, for example `.../.cache/app/x/y/z/file`, so rules that test the start of the path do not match the rest. A path longer than 511 bytes is shortened the same way on every kernel: it keeps its last whole components and starts with `...`, so rules and IOCs that test the file name still match.
 
 ## Sigma rule support
 

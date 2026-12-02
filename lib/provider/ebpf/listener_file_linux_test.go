@@ -283,6 +283,38 @@ func TestLiveFileCreate(t *testing.T) {
 				c.wait(t, deep)
 			}
 
+			// Longer than the record (511 bytes): the hook keeps the end,
+			// from the first whole component, flagged partial, so the
+			// file name still matches. The tracepoints resolve the
+			// relative name through the directory fd in /proc.
+			long := dir
+			for _, r := range "klm" {
+				long = filepath.Join(long, strings.Repeat(string(r), 200))
+			}
+			if err := os.MkdirAll(long, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			longFile := filepath.Join(long, "long.txt")
+			ldfd, err := unix.Open(long, unix.O_DIRECTORY|unix.O_RDONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fd, err = unix.Openat(ldfd, "long.txt", unix.O_CREAT|unix.O_WRONLY, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			unix.Close(fd)
+			if m.hook {
+				flush()
+				got := c.targetLike("long.txt")
+				rest := strings.TrimPrefix(got, partialPathPrefix)
+				if rest == got || !strings.HasPrefix(rest, "/") || !strings.HasSuffix(longFile, rest) || len(rest) > 511 {
+					t.Errorf("path of %d bytes reported as %q", len(longFile), got)
+				}
+			} else {
+				c.wait(t, longFile)
+			}
+			unix.Close(ldfd)
+
 			// A short-lived process with a relative name: gone before
 			// userland could read its cwd.
 			if out, err := exec.Command("sh", "-c", "cd "+dir+" && : > child.txt").CombinedOutput(); err != nil {
