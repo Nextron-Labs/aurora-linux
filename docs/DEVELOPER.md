@@ -51,7 +51,7 @@ aurora-linux/
 │       ├── config.go            YAML config file (--config)
 │       ├── validate.go          Startup parameter validation (user-facing errors)
 │       ├── output_format.go     syslog/json format resolution
-│       ├── output_sinks.go      log file, TCP and UDP sinks
+│       ├── output_sinks.go      log file sink; queued, non-blocking TCP and UDP sinks
 │       └── tamper.go            Anti-tamper: alerts, canary loop, event-loss checks
 ├── cmd/aurora-util/             update-signatures, upgrade-aurora, collect-profile
 ├── lib/
