@@ -6,7 +6,8 @@ import (
 	"testing"
 )
 
-// netRecord lays out a struct net_event (bpf/aurora_net.h) at its C offsets.
+// netRecord lays out a struct net_event (bpf/aurora_net.h) at its C offsets,
+// which _Static_asserts in aurora_net.h pin to these values.
 func netRecord(pid, uid uint32, lport, rport uint16, laddr, raddr [16]byte, family, initiated, flags uint8) []byte {
 	b := make([]byte, 56)
 	binary.LittleEndian.PutUint64(b[0:], 1234567)

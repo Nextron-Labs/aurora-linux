@@ -15,7 +15,7 @@ Aurora produces Sysmon-style events, so the SigmaHQ Linux rules match without ch
 | Event | Event ID | Kernel hook | Sigma category |
 |---|---|---|---|
 | Process creation | 1 | `sched_process_exec` tracepoint | `process_creation` |
-| Network connection | 3 | `inet_sock_set_state` tracepoint (outbound), `inet_accept` (inbound) | `network_connection` |
+| Network connection | 3 | `inet_sock_set_state` tracepoint (outbound), `security_sock_graft` LSM hook at `accept()` (inbound) | `network_connection` |
 | File creation | 11 | `security_file_open` LSM hook (fallback: open syscall tracepoints) | `file_event` |
 | BPF program loading | 100 | `bpf()` syscall (tracepoints) | none |
 | auditd-style record | 200 | LSM security hooks, syscall entry points | service `auditd` |
@@ -41,12 +41,12 @@ Aurora reports TCP connections over IPv4 and IPv6 as Sysmon does: Source is the 
 | Outbound, reported at `connect()` | `true` | local address | remote address | the connecting process |
 | Inbound, reported at `accept()` | `false` | remote client | local listener | the accepting process |
 
-- Inbound connections are reported when a process accepts them, so a connection that completes the handshake but is never accepted is not reported.
+- Inbound connections are reported when a process accepts them, so a connection that completes the handshake but is never accepted is not reported. This also works for a server that was already waiting in `accept()` when Aurora started.
 - Kernels without fentry/fexit (see [Kernel support](#kernel-support)) report inbound connections when the handshake completes, without Image, User and ProcessId: at that moment the kernel runs in no task of the server, so no process can be attributed.
 - Aurora's own connections are not reported, except inbound ones on kernels without fentry/fexit.
 - SourcePort of an outbound connection is 0 unless the socket was bound to a port: the kernel picks the port after the point Aurora observes.
 - An IPv4 peer of an IPv6 socket (`::ffff:a.b.c.d`) is reported as an IPv4 address.
-- Inbound connections to MPTCP sockets (`IPPROTO_MPTCP`) are not reported on kernels with fentry/fexit.
+- Inbound connections to MPTCP sockets (`IPPROTO_MPTCP`, the default for servers built with Go 1.24 or later) are reported with the addresses of their first path. On kernels built without `CONFIG_SECURITY_NETWORK`, Aurora falls back to the `inet_accept` function, which misses them on kernel 6.5 and later, and also misses the first connection to a server that was already waiting in `accept()`.
 
 Aurora captures the command line in the kernel when a process starts, so short-lived processes are reported correctly.
 

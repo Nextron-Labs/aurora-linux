@@ -14,6 +14,7 @@
 #define AF_INET  2
 #define AF_INET6 10
 #define AURORA_IPPROTO_TCP 6
+#define AURORA_IPPROTO_MPTCP 262
 
 // net_event.flags
 #define NET_F_NO_PROCESS 1 // pid/uid unknown: seen outside the owning task's context
@@ -32,7 +33,19 @@ struct net_event {
 	__u8  _pad;
 };
 
+// The offsets decodeNetEvent reads and netRecord (net_test.go) writes. The
+// struct is not in the objects' BTF (only a ring buffer pointer uses it), so
+// they are pinned here instead of being read from it.
 _Static_assert(sizeof(struct net_event) == 56, "struct net_event layout changed: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, pid) == 8, "net_event.pid moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, uid) == 12, "net_event.uid moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, lport) == 16, "net_event.lport moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, rport) == 18, "net_event.rport moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, laddr) == 20, "net_event.laddr moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, raddr) == 36, "net_event.raddr moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, family) == 52, "net_event.family moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, initiated) == 53, "net_event.initiated moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, flags) == 54, "net_event.flags moved: update decodeNetEvent");
 
 // Ring buffer for network events
 struct {

@@ -235,7 +235,7 @@ Methods: `Value(key)`, `ForEach(fn)`, `AddField(key, value)`, `RenameField(old, 
 | Event ID | Provider / source string | Origin | Sigma logsource it serves |
 |---|---|---|---|
 | 1 | `LinuxEBPF:ProcessExec` | `tracepoint/sched/sched_process_exec` | category `process_creation` |
-| 3 | `LinuxEBPF:NetConnect` | `tracepoint/sock/inet_sock_set_state`, `fexit/inet_accept` | category `network_connection` |
+| 3 | `LinuxEBPF:NetConnect` | `tracepoint/sock/inet_sock_set_state`, `fentry/security_sock_graft` (fallback `fexit/inet_accept`) | category `network_connection` |
 | 11 | `LinuxEBPF:FileCreate` | `fentry/security_file_open`; fallback `tracepoint/syscalls/sys_{enter,exit}_{openat,open,creat,openat2}` | category `file_event` |
 | 100 | `LinuxEBPF:BpfEvent` | `tracepoint/syscalls/sys_{enter,exit}_bpf` | none (only rules without a category see it) |
 | 200 | `LinuxEBPF:Audit` | LSM security hooks, per-ABI syscall entries, exec, syscall tracepoints (fallback) | service `auditd` |
@@ -308,7 +308,7 @@ reported as `...` + the walked components.
 
 ### Event ID 3: network_connection
 
-**BPF hooks**: `tracepoint/sock/inet_sock_set_state` (`net_monitor.c`), `fexit/inet_accept` (`net_accept.c`, optional)
+**BPF hooks**: `tracepoint/sock/inet_sock_set_state` (`net_monitor.c`), `fentry/security_sock_graft` or, without it, `fexit/inet_accept` (`net_accept.c`, optional)
 **Ring buffer**: `net_events` (4 MB, shared by both objects through map replacement)
 
 | Sigma Field          | Source                                     | DataFieldsMap Key       |
@@ -326,7 +326,14 @@ remote (`r*`) end; `netConnFromRaw` maps them to Source/Destination as Sysmon
 does (Source = initiator). `TCP_CLOSE→TCP_SYN_SENT` on the tracepoint is
 outbound (`Initiated: "true"`) and runs in `connect()`, so the current task is
 the connecting process. Inbound (`Initiated: "false"`) comes from
-`fexit/inet_accept`, in the accepting task. The tracepoint's
+`fentry/security_sock_graft`, which `sock_graft()` calls when `accept()`
+hands the new connection to its caller, in the accepting task; only calls
+with `parent->sk == sk` count. It covers `inet_accept` (TCP) and
+`mptcp_stream_accept` (MPTCP; it calls `__inet_accept` directly since 6.5),
+and, unlike an fexit on the accept function, a thread that was already
+blocked in `accept()` when the program was attached. Kernels without
+`security_sock_graft` (`CONFIG_SECURITY_NETWORK` off) get `fexit/inet_accept`
+instead. The tracepoint's
 `TCP_SYN_RECV→TCP_ESTABLISHED` runs in softirq context, where the current
 task is unrelated; it only reports inbound connections when `net_accept.c`
 could not attach (`net_config` stays 0), with `NET_F_NO_PROCESS` set, and the
