@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"bytes"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -15,12 +16,13 @@ func joinCmdline(data []byte) (cmdline string, truncated bool) {
 	if len(data) == 0 {
 		return "", false
 	}
-
-	// Replace NUL bytes with spaces
-	s := strings.ReplaceAll(string(data), "\x00", " ")
-	s = strings.TrimRight(s, " ")
-
 	truncated = len(data) >= maxCmdlineBytes
+
+	// Trim the trailing separators before converting. Trimming the converted
+	// string would return a substring that keeps the whole buffer alive: an
+	// argv padded with spaces or empty arguments would then hold up to 32 KiB
+	// in the parent process cache, which charges only the visible text.
+	s := strings.ReplaceAll(string(bytes.TrimRight(data, "\x00 ")), "\x00", " ")
 	if truncated {
 		s += " ...(truncated)"
 	}

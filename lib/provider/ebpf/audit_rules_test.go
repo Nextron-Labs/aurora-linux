@@ -1,7 +1,7 @@
 package ebpf
 
 import (
-	"github.com/sirupsen/logrus"
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/consumer/sigma"
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
+	"github.com/sirupsen/logrus"
 )
 
 // These tests replay synthetic eBPF activity through the real SigmaHQ
@@ -226,7 +228,13 @@ func TestAuditRecordsTriggerSigmaAuditdRules(t *testing.T) {
 
 	// FieldKnown is on, so a rule that needs a field outside the audit field
 	// catalog (IsAuditStyleField) would be excluded here and fail the test.
-	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true,
+	// Records go through HandleEvent, as in production: keyword lists then
+	// search what the events offer (KeywordValues), not every field.
+	var out bytes.Buffer
+	logger := logrus.New()
+	logger.SetOutput(&out)
+	logger.SetFormatter(&logging.JSONFormatter{})
+	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true, Logger: logger,
 		FieldKnown: func(_, field string) bool { return IsAuditStyleField(field) }})
 	if err := c.InitializeWithRules([]string{dir}); err != nil {
 		t.Fatalf("loading rules: %v", err)
@@ -248,15 +256,10 @@ func TestAuditRecordsTriggerSigmaAuditdRules(t *testing.T) {
 			continue
 		}
 		hit := false
-		var seen []string
-		for _, e := range events {
-			fields := map[string]string{}
-			e.ForEach(func(k, v string) { fields[k] = v })
-			for _, r := range c.EvalFieldsMap(fields) {
-				seen = append(seen, r.Title)
-				if r.Title == want {
-					hit = true
-				}
+		seen := matchedTitles(t, c, &out, events...)
+		for _, title := range seen {
+			if title == want {
+				hit = true
 			}
 		}
 		if !hit {

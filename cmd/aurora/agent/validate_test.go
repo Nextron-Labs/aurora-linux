@@ -420,6 +420,17 @@ func TestValidateParametersRejectsZeroCorrelationCache(t *testing.T) {
 	}
 }
 
+func TestValidateParametersRejectsZeroCorrelationCacheBudget(t *testing.T) {
+	params := DefaultParameters()
+	params.RuleDirs = []string{t.TempDir()}
+	params.CorrelationCacheMB = 0
+
+	err := ValidateParameters(params)
+	if err == nil || !strings.Contains(err.Error(), "--correlation-cache-mb") {
+		t.Fatalf("expected --correlation-cache-mb error, got %v", err)
+	}
+}
+
 func TestValidateParametersRejectsNegativeThrottleRate(t *testing.T) {
 	tmpDir := t.TempDir()
 	params := DefaultParameters()

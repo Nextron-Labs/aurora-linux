@@ -463,6 +463,9 @@ func NewSelectionBranch(expr interface{}, noCollapseWS bool) (Branch, error) {
 		return NodeSimpleOr(selections).Reduce(), nil
 	case map[interface{}]interface{}:
 		return newSelectionFromMap(cleanUpInterfaceMap(v), noCollapseWS)
+	case nil:
+		// Aurora patch: an empty "-" list item; upstream panicked on it below.
+		return nil, fmt.Errorf("selection list has an empty item")
 	default:
 		return nil, ErrInvalidKind{
 			Kind:     reflect.TypeOf(expr).Kind(),

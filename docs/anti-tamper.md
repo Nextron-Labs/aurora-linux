@@ -22,18 +22,30 @@ Aurora treats attempts to stop or blind it as events of their own. Tamper alerts
 | Flooding the kernel so that events are dropped | `event-loss` alert with the number of lost events | Same |
 | Killing Aurora anyway (SIGKILL, OOM, crash) | The next start raises `unclean-previous-exit`. For a SIGKILL it names the sender. | Same |
 
-Aurora also hardens itself: it isn't dumpable, sets `oom_score_adj=-900` and ignores signals such as SIGHUP and SIGUSR1. The systemd unit restarts it whenever it exits.
+Aurora also hardens itself: it isn't dumpable, sets `oom_score_adj=-900` and ignores signals such as SIGHUP and SIGUSR1. The systemd unit restarts it 3 seconds after every exit, however often it exits: it has no start limit, so killing Aurora again and again doesn't leave it stopped once the kills end.
 
 All of this works when Aurora runs in a container (pid namespace) too.
 
 ## Self-test
 
-Every 30 seconds a helper process starts, creates a file, calls `sysinfo` and connects to `127.0.0.1:9`. Each sensor must report its part.
+Every 30 seconds a helper process starts, calls `sysinfo`, creates and deletes a file and connects to `127.0.0.1:9`. It reports to Aurora which of these actions worked. Each sensor must report the actions that worked.
 
-- A sensor that stays silent raises a critical alert. Two misses in a row make Aurora exit, so systemd restarts it with fresh eBPF programs.
+- A sensor that stays silent although its action worked raises a critical `blind-source` alert. Two misses in a row make Aurora exit, so systemd restarts it with fresh eBPF programs.
 - A sensor that is still working through a backlog after 60 seconds raises a `pipeline-lag` alert instead: detections are delayed, not lost.
 - Rounds in which the kernel dropped events don't count, so a flood can't force restart loops.
 - Aurora recognizes the helper by its pid. No other process can hide its events this way.
+
+The helper creates its file in `/run/aurora-linux` (the systemd unit's `RuntimeDirectory`) or, if that fails, in the temp directory. The file name is random, and an existing file or symlink is never opened.
+
+### Inconclusive rounds
+
+Sometimes the self-test can't check a sensor:
+
+- The helper couldn't do the action: neither directory is writable (read-only root, missing `/tmp` in a minimal container, no free inodes) or loopback is down.
+- The helper was killed, for example after 5 seconds on an overloaded host, or couldn't be started at all. Once the helper has started, the exec sensor is still checked: starting the helper is itself an exec.
+- Inside a pid namespace, Aurora learns the helper's pid from its first exec event. If that event doesn't arrive within 2 seconds, Aurora doesn't let the helper go on. If the exec sensor has caught up and still reported nothing, the exec sensor counts as silent. The other sensors are inconclusive. Without the exec sensor, the self-test can't run inside a pid namespace.
+
+Inconclusive rounds never raise `blind-source` and never make Aurora exit. They don't end a run of misses either, so killing the helper every other round can't hide a blinded sensor. When a sensor is inconclusive two rounds in a row, Aurora raises a medium `canary-inconclusive` alert with the reason, for example `the canary could not create its probe file: /run/aurora-linux: read-only file system; /tmp: no such file or directory`. The alert repeats at most once an hour per sensor while the problem lasts. Until the cause is fixed, a blinded sensor of that type goes unnoticed.
 
 Other monitoring tools on the host may see the helper's activity.
 
@@ -53,4 +65,6 @@ Without BPF-LSM, Aurora logs a warning and stays in `detect` mode.
 - A root attacker can still run `systemctl stop aurora`, move Aurora to another cgroup, edit the unit or replace the binary. Aurora alerts where it can see this (a medium alert for the service manager's SIGTERM and cgroup writes, the unclean-exit marker). `RefuseManualStop=yes` in the unit tightens this.
 - The kernel's own BPF and LSM can only be fully protected with Secure Boot and kernel lockdown.
 - In `detect` mode, a SIGKILL can stop Aurora before its alert is written. The `unclean-previous-exit` alert on the next start covers that.
+- After a kill, Aurora sees nothing until systemd has started it again: 3 seconds plus its startup time. Killing it again each time it comes back keeps it down for as long as the attacker keeps that up.
+- A root attacker who makes the self-test inconclusive (by killing the helper or making its directories unwritable) also stops it from detecting a blinded file, network or audit sensor. That shows up as `canary-inconclusive` alerts, not as `blind-source`. The exec sensor is still checked, because starting the helper is itself an exec.
 - On kernels without fentry, Aurora falls back to syscall tracepoints and misses signals to single threads and process groups. See [Kernel support](detection.md#kernel-support).

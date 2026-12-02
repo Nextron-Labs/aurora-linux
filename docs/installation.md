@@ -73,6 +73,8 @@ The service reads `/opt/aurora-linux/config/aurora.env`:
 
 Restart the service after a change: `sudo systemctl restart aurora`.
 
+The service restarts Aurora 3 seconds after every exit and has no start limit, so it never stays down on its own. A startup error that persists, such as a bad flag in `AURORA_EXTRA_ARGS`, therefore shows up as a retry every 3 seconds, not as a failed unit: `systemctl status aurora` reports `activating (auto-restart)`, and `journalctl -u aurora` shows the error.
+
 The file is readable by every user (mode 0644). If you put a `GITHUB_TOKEN` into it, make it readable by root only: `sudo chmod 600 /opt/aurora-linux/config/aurora.env`.
 
 Templates for log forwarding (rsyslog) and cron are installed under `/opt/aurora-linux/deploy/templates/`.

@@ -6,8 +6,6 @@ Real-time Sigma and IOC detection for Linux, built on eBPF.
 
 Aurora Linux watches processes, files, network connections and the kernel through eBPF. It matches every event against the [SigmaHQ](https://github.com/SigmaHQ/sigma) Linux rules and IOC lists, and writes alerts as text or JSON. One binary, no kernel module, no auditd.
 
-Authors: Florian Roth, Pierre-Henri Pezier. Sponsored by Nextron Systems.
-
 ![Aurora Linux architecture: eBPF programs in the kernel feed the eBPF listener and the audit records provider; with the optional syslog reader they pass through enrichment to the Sigma engine and the IOC matcher, whose alerts go to stdout, a log file or TCP/UDP](docs/aurora-architecture.png)
 
 ## Highlights
@@ -18,6 +16,12 @@ Authors: Florian Roth, Pierre-Henri Pezier. Sponsored by Nextron Systems.
 - **IOC matching** against bundled filename and C2 lists, or your own.
 - **Anti-tamper.** Alerts when someone kills, debugs or blinds Aurora, and can block those attempts.
 - **Optional syslog and journald input** for the SigmaHQ `linux/builtin` rules.
+
+## Presentation
+
+The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
+
+[![Title slide of the Aurora Linux v0.2.0 presentation](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
 
 ## Quick Start
 
@@ -126,12 +130,6 @@ A cron job can do this every night, see [Installation](docs/installation.md#sche
 - The destination hostname of a connection comes from the DNS responses Aurora sees. DNS over TCP, TLS or HTTPS, and DNS in containers with their own network namespace, are not covered ([DNS correlation](docs/detection.md#dns-correlation)).
 - Not yet verified: most kernels from 5.8 to 5.16 (Ubuntu 20.04's 5.11, 5.13 and 5.15 work), and long-running operation.
 
-## Presentation
-
-The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
-
-[![Title slide of the Aurora Linux v0.2.0 presentation](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
-
 ## Documentation
 
 - [Installation](docs/installation.md): packages, building from source, the service, updates
@@ -140,6 +138,12 @@ The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) intro
 - [Anti-tamper](docs/anti-tamper.md): what is detected and blocked, and the limits
 - [Developer guide](docs/DEVELOPER.md): code structure, design decisions, testing
 - [Release notes](docs/releases/)
+
+## Authors
+
+Florian Roth and Pierre-Henri Pezier.
+
+Nextron Systems sponsors this open-source project. Nextron also makes [Aurora](https://www.nextron-systems.com/aurora/), a similar Sigma-based agent for Windows.
 
 ## License
 

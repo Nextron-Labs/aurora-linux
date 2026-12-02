@@ -48,6 +48,16 @@ If a default IOC file is missing, Aurora warns and runs without it. If a file yo
 
 The log file, TCP and UDP targets receive Sigma, IOC and tamper alerts.
 
+Alerts for a TCP or UDP target go through a queue in memory, so a slow or unreachable receiver never holds up event collection, standard output or the log file. For each target:
+
+- The queue holds up to 4096 alerts or 8 MiB. When it is full, new alerts for that target are dropped. Standard output and the log file still get them.
+- Alerts go out in order over one connection, opened with the first alert. If the target can't be reached, Aurora retries with backoff (about 0.5 s, doubling up to 30 s) and sends the queue once the target is back.
+- A TCP connection that takes no data for 30 s is replaced. An alert that a broken connection cut off is dropped, not sent again, so the receiver never gets a truncated line followed by the same alert in full. It may still get the truncated part.
+- At shutdown Aurora waits up to 2 s per target for the queue to go out. What is left is dropped.
+- Dropped alerts are counted in `tcp_alerts_dropped` and `udp_alerts_dropped` in the statistics line (`--stats-interval`) and the final statistics. On standard error, Aurora warns when it can't reach a target and when it drops alerts for one (at most once a minute), and says when delivery resumes.
+
+UDP has no delivery guarantee: a datagram that the receiver doesn't get is not counted as dropped. The same goes for TCP data that was sent just before a connection broke.
+
 ### Protection and operation
 
 | Flag | Default | Description |
@@ -63,9 +73,12 @@ The log file, TCP and UDP targets receive Sigma, IOC and tamper alerts.
 
 | Flag | Default | Description |
 |---|---|---|
-| `--correlation-cache <n>` | `16384` | Entries in the parent process cache. |
+| `--correlation-cache <n>` | `16384` | Maximum entries in the parent process cache. |
+| `--correlation-cache-mb <n>` | `64` | Memory budget of the parent process cache in MiB. Least recently used entries are evicted beyond it, so long command lines cannot grow the cache past it. Ordinary hosts stay far below it with 16384 entries. |
 | `--sigma-no-collapse-ws` | on | Don't collapse whitespace when matching. Saves memory and CPU; set `=false` for the old behavior. |
 | `--ringbuf-size <pages>` | `2048` | Has no effect yet: the ring buffer sizes are fixed. Must be a power of two. |
+
+When its cgroup has a memory limit (the service's `MemoryMax=` or `MemoryHigh=`), Aurora sets a soft Go memory limit at 80% of it, so the garbage collector works harder before the kernel's OOM killer would stop the service. Set `GOMEMLIMIT` in the environment to choose the limit yourself.
 
 ## Config file
 

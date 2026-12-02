@@ -1,8 +1,14 @@
 package ebpf
 
 import (
-	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/Nextron-Labs/aurora-linux/lib/sizedlru"
 )
+
+// identityCacheBytes is the memory budget of the identity cache. Entries
+// usually take about 200 bytes; exe paths of up to 4 KiB (a binary deep in a
+// directory tree any user can create) would otherwise let 16384 entries hold
+// about 75 MiB.
+const identityCacheBytes = 16 << 20
 
 // procIdentity is what Aurora learned about a process while it was alive.
 type procIdentity struct {
@@ -16,11 +22,13 @@ type procIdentity struct {
 // time, so that events from processes that already exited (or whose pid was
 // reused) are attributed correctly instead of through a racy /proc lookup.
 type identityCache struct {
-	c *lru.Cache[uint32, procIdentity]
+	c *sizedlru.Cache[uint32, procIdentity]
 }
 
 func newIdentityCache(size int) *identityCache {
-	c, err := lru.New[uint32, procIdentity](size)
+	c, err := sizedlru.New[uint32, procIdentity](size, identityCacheBytes, func(id procIdentity) int64 {
+		return sizedlru.StringBytes(id.exe) + sizedlru.StringBytes(id.auid)
+	})
 	if err != nil {
 		return &identityCache{}
 	}
