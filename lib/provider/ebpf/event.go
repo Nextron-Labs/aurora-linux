@@ -61,6 +61,45 @@ func (e *ebpfEvent) Fields() enrichment.DataFieldsMap {
 	return e.fields
 }
 
+// KeywordValues returns the values Sigma keyword lists search (the
+// sigma.KeywordProvider interface). Keyword rules are written for log lines,
+// so an event offers the text a log line would hold, not every field:
+//   - process creation: the command line. Not the parent's: the parent's own
+//     event offers it, and every child would repeat the parent's match.
+//     One value, so the parts of a condition must match the same text.
+//   - file creation: the target file name.
+//   - network and BPF events: nothing.
+//   - auditd-style records: the record's own fields. EXECVE and PATH records
+//     also carry the SYSCALL record's fields for context (uid, pid, exe, ...),
+//     which auditd writes on the SYSCALL record only; an integer keyword such
+//     as the 0 of "init 0" would otherwise match uid=0.
+func (e *ebpfEvent) KeywordValues() []string {
+	switch e.id.EventID {
+	case EventIDProcessCreation:
+		return nonEmpty(e.fields.Value("CommandLine").String)
+	case EventIDFileEvent:
+		return nonEmpty(e.fields.Value("TargetFilename").String)
+	case EventIDAuditRecord:
+		typ := e.fields.Value("type").String
+		own := typ != "EXECVE" && typ != "PATH"
+		var out []string
+		e.fields.ForEach(func(k, v string) {
+			if own || !syscallContextFields[k] {
+				out = append(out, v)
+			}
+		})
+		return out
+	}
+	return nil
+}
+
+func nonEmpty(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return []string{s}
+}
+
 // Services returns the Sigma logsource services this event belongs to: the
 // auditd-compatible records feed the linux/auditd rules.
 func (e *ebpfEvent) Services() []string {

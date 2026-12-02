@@ -213,6 +213,16 @@ func execSyscallNr() uint32 {
 	return 59
 }
 
+// syscallContextFields are the fields baseFields copies from the SYSCALL
+// record into every record of an event. auditd writes them on the SYSCALL
+// record only; Sigma keyword lists do not search them on other records (see
+// ebpfEvent.KeywordValues).
+var syscallContextFields = map[string]bool{
+	"arch": true, "syscall": true, "SYSCALL": true, "success": true,
+	"pid": true, "ppid": true, "auid": true, "uid": true, "gid": true,
+	"euid": true, "egid": true, "comm": true, "exe": true, "key": true,
+}
+
 // baseFields builds the fields shared by every record of an event.
 func (p *auditProc) baseFields(recType string) enrichment.DataFieldsMap {
 	f := make(enrichment.DataFieldsMap, 24)
