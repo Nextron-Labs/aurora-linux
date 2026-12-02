@@ -21,7 +21,7 @@ Aurora Linux watches processes, files, network connections and the kernel throug
 
 The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
 
-[![Title slide of the Aurora Linux v0.2.0 presentation](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
+[![Architecture slide of the Aurora Linux v0.2.0 presentation: eBPF programs in the kernel feed the providers, enrichment, the Sigma engine and the IOC matcher, which send alerts to stdout, a log file or TCP/UDP](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
 
 ## Quick Start
 
