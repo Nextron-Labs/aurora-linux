@@ -1,5 +1,6 @@
 # Example /etc/cron.d/aurora-maintenance file.
-# Runs nightly signature update and restarts aurora on success.
+# Runs the nightly signature update. The job restarts aurora only when it
+# installed something new, and rolls back if aurora does not keep running.
 # Install helper script first:
 #   /opt/aurora-linux/scripts/install-maintenance-cron.sh
 
@@ -9,5 +10,5 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # m h dom mon dow user command
 17 3 * * * root /opt/aurora-linux/bin/aurora-maintenance.sh
 
-# Optional weekly binary upgrade (disabled by default):
+# Optional weekly binary upgrade (disabled by default). Runs wait for each other.
 # 30 3 * * 0 root AURORA_MAINT_UPGRADE_BINARY=1 /opt/aurora-linux/bin/aurora-maintenance.sh

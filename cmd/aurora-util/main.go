@@ -19,11 +19,33 @@ import (
 	"strings"
 	"time"
 
+	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
 
 const (
 	defaultHTTPTimeout = 3 * time.Minute
+	// githubAPI is the GitHub REST API that release metadata comes from.
+	githubAPI = "https://api.github.com"
+	// exitUnchanged is the exit status of a --detailed-exit-code run that
+	// installed nothing: the installed version is current, or it is the one
+	// the last rollback removed.
+	exitUnchanged = 3
+)
+
+// updateOutcome is what update-signatures or upgrade-aurora did.
+type updateOutcome int
+
+const (
+	// outcomeInstalled: a new version was installed.
+	outcomeInstalled updateOutcome = iota
+	// outcomeUnchanged: nothing was installed, because the installed version
+	// is current or because the release was rolled back before.
+	outcomeUnchanged
+	// outcomeDryRun: --dry-run, nothing was changed.
+	outcomeDryRun
+	// outcomeRolledBack: --rollback restored the previous version.
+	outcomeRolledBack
 )
 
 var version = "dev"
@@ -55,6 +77,7 @@ type signaturesOptions struct {
 	IncludeEmergingThreats bool
 	// IncludeEmergingThreatsSet is true when the user passed the flag.
 	IncludeEmergingThreatsSet bool
+	maintenanceOptions
 }
 
 type upgradeOptions struct {
@@ -66,6 +89,61 @@ type upgradeOptions struct {
 	AssetName   string
 	GitHubToken string
 	DryRun      bool
+	maintenanceOptions
+}
+
+// maintenanceOptions are the backup, rollback and exit status options shared
+// by update-signatures and upgrade-aurora.
+type maintenanceOptions struct {
+	// BackupDir holds the backups; "" means defaultBackupDir of the target.
+	BackupDir string
+	// KeepBackups is how many backups are kept after an install.
+	KeepBackups int
+	// Force installs the release even if it is installed already, or was
+	// rolled back.
+	Force bool
+	// Rollback restores the newest backup instead of installing a release.
+	Rollback bool
+	// DetailedExitCode makes a run that installed nothing exit with
+	// exitUnchanged.
+	DetailedExitCode bool
+	// apiBase replaces githubAPI in tests.
+	apiBase string
+}
+
+func addMaintenanceFlags(cmd *cobra.Command, opts *maintenanceOptions, what, backupDefault string) {
+	cmd.Flags().StringVar(&opts.BackupDir, "backup-dir", "", "Directory for backups of the replaced "+what+" (default: "+backupDefault+"; /opt/aurora-linux/backup for the default layout)")
+	cmd.Flags().IntVar(&opts.KeepBackups, "keep-backups", defaultKeepBackups, "Number of backups of the "+what+" to keep")
+	cmd.Flags().BoolVar(&opts.Force, "force", false, "Install the release even if it is installed already or was rolled back")
+	cmd.Flags().BoolVar(&opts.Rollback, "rollback", false, "Restore the newest backup of the "+what+" instead of installing a release, and do not install the replaced version again without --force")
+	cmd.Flags().BoolVar(&opts.DetailedExitCode, "detailed-exit-code", false, fmt.Sprintf("Exit with status %d instead of 0 when nothing was installed because the installed version is current or was rolled back", exitUnchanged))
+}
+
+// exitStatus returns the exit status for a run that succeeded with outcome.
+func (o maintenanceOptions) exitStatus(outcome updateOutcome) int {
+	if o.DetailedExitCode && outcome == outcomeUnchanged {
+		return exitUnchanged
+	}
+	return 0
+}
+
+// resolvePaths makes target absolute and returns it with the backup directory.
+func (o maintenanceOptions) resolvePaths(target string) (string, string, error) {
+	if o.KeepBackups < 1 {
+		return "", "", fmt.Errorf("--keep-backups must be at least 1, got %d", o.KeepBackups)
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", "", fmt.Errorf("resolving %q: %w", target, err)
+	}
+	if strings.TrimSpace(o.BackupDir) == "" {
+		return abs, defaultBackupDir(abs), nil
+	}
+	backupDir, err := filepath.Abs(o.BackupDir)
+	if err != nil {
+		return "", "", fmt.Errorf("resolving --backup-dir %q: %w", o.BackupDir, err)
+	}
+	return abs, backupDir, nil
 }
 
 type profileCaptureOptions struct {
@@ -78,23 +156,44 @@ type profileCaptureOptions struct {
 }
 
 func main() {
+	// The Sigma loader that checks new rules logs through logrus: keep its
+	// warnings about rules that do not load, drop its startup chatter.
+	log.SetLevel(log.WarnLevel)
+
+	status := 0
 	rootCmd := &cobra.Command{
 		Use:     "aurora-util",
 		Short:   "Aurora Linux update utility",
 		Version: version,
+		// main prints the error once; the usage text would bury it in the
+		// maintenance log.
+		SilenceUsage:  true,
+		SilenceErrors: true,
 	}
 
 	var sigOpts signaturesOptions
 	sigCmd := &cobra.Command{
 		Use:   "update-signatures",
 		Short: "Update Sigma Linux signatures from GitHub releases",
+		Long: `Update Sigma Linux signatures from GitHub releases.
+
+Nothing is installed when SOURCE.txt shows that the rules directory already
+holds the release (use --force to reinstall it). The new rules are loaded with
+Aurora's Sigma loader before they replace the old ones, and refused if the
+loader fails or no rule loads. The replaced rules are kept in --backup-dir;
+--rollback restores the newest backup.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			if ctx == nil {
 				ctx = context.Background()
 			}
 			sigOpts.IncludeEmergingThreatsSet = cmd.Flags().Changed("include-emerging-threats")
-			return runUpdateSignatures(ctx, sigOpts)
+			outcome, err := runUpdateSignatures(ctx, sigOpts)
+			if err != nil {
+				return err
+			}
+			status = sigOpts.exitStatus(outcome)
+			return nil
 		},
 	}
 	sigCmd.Flags().StringVar(&sigOpts.Repo, "repo", "SigmaHQ/sigma", "GitHub repository in owner/repo format")
@@ -105,17 +204,29 @@ func main() {
 	sigCmd.Flags().StringVar(&sigOpts.GitHubToken, "github-token", "", "Optional GitHub API token (defaults to GITHUB_TOKEN env)")
 	sigCmd.Flags().BoolVar(&sigOpts.IncludeEmergingThreats, "include-emerging-threats", true, "Also install the Linux rules from rules-emerging-threats under <rules-dir>/emerging-threats. Use --include-emerging-threats=false for --source-subdir only. Not applied by default when --source-subdir is changed")
 	sigCmd.Flags().BoolVar(&sigOpts.DryRun, "dry-run", false, "Print actions without writing changes")
+	addMaintenanceFlags(sigCmd, &sigOpts.maintenanceOptions, "rules", `"backup" next to the sigma-rules directory that holds --rules-dir, or next to --rules-dir`)
 
 	var upOpts upgradeOptions
 	upgradeCmd := &cobra.Command{
 		Use:   "upgrade-aurora",
 		Short: "Upgrade the aurora binary from Aurora-Linux GitHub releases",
+		Long: `Upgrade the aurora binary from Aurora-Linux GitHub releases.
+
+Nothing is installed when the installed binary is identical to the release's
+(use --force to reinstall it). The new binary must run "--version" on this host
+before it replaces the old one. The replaced binary is kept in --backup-dir;
+--rollback restores the newest backup.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			return runUpgradeAurora(ctx, upOpts)
+			outcome, err := runUpgradeAurora(ctx, upOpts)
+			if err != nil {
+				return err
+			}
+			status = upOpts.exitStatus(outcome)
+			return nil
 		},
 	}
 	upgradeCmd.Flags().StringVar(&upOpts.Repo, "repo", "Nextron-Labs/aurora-linux", "GitHub repository in owner/repo format")
@@ -126,6 +237,7 @@ func main() {
 	upgradeCmd.Flags().StringVar(&upOpts.AssetName, "asset", "", "Optional explicit release asset name")
 	upgradeCmd.Flags().StringVar(&upOpts.GitHubToken, "github-token", "", "Optional GitHub API token (defaults to GITHUB_TOKEN env)")
 	upgradeCmd.Flags().BoolVar(&upOpts.DryRun, "dry-run", false, "Print actions without writing changes")
+	addMaintenanceFlags(upgradeCmd, &upOpts.maintenanceOptions, "binary", `"backup" next to --install-path`)
 
 	var profileOpts profileCaptureOptions
 	profileCmd := &cobra.Command{
@@ -152,123 +264,248 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	os.Exit(status)
 }
 
-func runUpdateSignatures(ctx context.Context, opts signaturesOptions) error {
-	client := &http.Client{Timeout: defaultHTTPTimeout}
-
-	release, err := fetchRelease(ctx, client, opts.Repo, opts.Version, resolveToken(opts.GitHubToken))
+func runUpdateSignatures(ctx context.Context, opts signaturesOptions) (updateOutcome, error) {
+	rulesDir, backupDir, err := opts.resolvePaths(opts.RulesDir)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	sourcePath := signatureSourcePath(rulesDir)
+	prefix := rulesBackupPrefix(rulesDir)
+
+	if opts.Rollback {
+		if opts.DryRun {
+			fmt.Printf("[dry-run] Would restore the newest backup of %s from %s\n", rulesDir, backupDir)
+			return outcomeDryRun, nil
+		}
+		restored, err := rollbackRules(rulesDir, sourcePath, backupDir)
+		if err != nil {
+			return 0, err
+		}
+		fmt.Printf("Rolled back %s to the backup %s\n", rulesDir, restored)
+		return outcomeRolledBack, nil
+	}
+
+	client := &http.Client{Timeout: defaultHTTPTimeout}
+	token := resolveToken(opts.GitHubToken)
+
+	release, err := fetchRelease(ctx, client, opts.apiBase, opts.Repo, opts.Version, token)
+	if err != nil {
+		return 0, err
 	}
 
 	includeEmerging := opts.includeEmergingThreats()
 	archiveURL, archiveLabel, err := selectSignatureArchive(release, opts.AssetName)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	includedPath := opts.SourceSubdir
+	if includeEmerging {
+		includedPath += "," + emergingThreatsSubdir + " (product linux)"
+	}
+	candidate := signatureSource{
+		Repo:         "https://github.com/" + opts.Repo,
+		Release:      release.TagName,
+		Archive:      archiveURL,
+		IncludedPath: includedPath,
+	}
+
+	if !opts.Force {
+		if installed, ok := readSignatureSource(sourcePath); ok && installed.sameRelease(candidate) && treeMatches(rulesDir, installed.RulesSHA256) {
+			fmt.Printf("Sigma rules in %s are already at release %s (%s); nothing to do\n", rulesDir, release.TagName, sourcePath)
+			return outcomeUnchanged, nil
+		}
+		if rejected, ok := rejectedSignatures(backupDir, prefix); ok && rejected.sameRelease(candidate) {
+			fmt.Printf("Release %s was rolled back on this host (%s); not installing it again. Use --force to install it anyway.\n",
+				release.TagName, filepath.Join(backupDir, prefix+rejectedSuffix))
+			return outcomeUnchanged, nil
+		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "aurora-util-sigma-*")
 	if err != nil {
-		return fmt.Errorf("creating temp dir: %w", err)
+		return 0, fmt.Errorf("creating temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 
 	archivePath := filepath.Join(tmpDir, "sigma-release"+archiveSuffix(archiveLabel))
-	if err := downloadFile(ctx, client, archiveURL, resolveToken(opts.GitHubToken), archivePath); err != nil {
-		return err
+	if err := downloadFile(ctx, client, archiveURL, token, archivePath); err != nil {
+		return 0, err
 	}
 
 	stagedRules := filepath.Join(tmpDir, "rules-linux")
 	filesWritten, err := extractSubdirFromArchive(archivePath, opts.SourceSubdir, stagedRules)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	fmt.Printf("Prepared %d rule files from %s (%s)\n", filesWritten, release.TagName, archiveLabel)
 	if includeEmerging {
 		kept, err := stageEmergingThreatRules(archivePath, opts.SourceSubdir, stagedRules)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		fmt.Printf("Prepared %d Linux rule files from %s\n", kept, emergingThreatsSubdir)
 	}
-	if opts.DryRun {
-		fmt.Printf("[dry-run] Would replace %s\n", opts.RulesDir)
-		return nil
-	}
 
-	backupPath, err := replaceDirectoryWithBackup(stagedRules, opts.RulesDir)
+	check, err := checkRuleSet(stagedRules)
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("refusing the rules of release %s, %s is unchanged: %w", release.TagName, rulesDir, err)
+	}
+	fmt.Printf("Checked the new rules with Aurora's Sigma loader: %d rule files, %d could not be loaded\n", check.Files, check.NotLoaded)
+
+	digest, _, err := treeSHA256(stagedRules)
+	if err != nil {
+		return 0, fmt.Errorf("digesting the new rules: %w", err)
+	}
+	candidate.RulesSHA256 = digest
+
+	if opts.DryRun {
+		fmt.Printf("[dry-run] Would replace %s\n", rulesDir)
+		return outcomeDryRun, nil
 	}
 
-	includedPath := opts.SourceSubdir
-	if includeEmerging {
-		includedPath += "," + emergingThreatsSubdir + " (product linux)"
-	}
-	metadataPath, metadataErr := writeSignatureSourceMetadata(opts.RulesDir, opts.Repo, release, archiveURL, includedPath)
-	if metadataErr != nil {
-		fmt.Fprintf(os.Stderr, "warning: failed to write SOURCE metadata: %v\n", metadataErr)
+	backupPath, err := installRulesWithBackup(stagedRules, rulesDir, sourcePath, backupDir)
+	if err != nil {
+		return 0, err
 	}
 
-	fmt.Printf("Updated Sigma rules in %s\n", opts.RulesDir)
+	// The new rules are in place: from here on, problems are only warnings.
+	if err := writeSignatureSource(sourcePath, candidate); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to write SOURCE metadata: %v\n", err)
+	} else {
+		fmt.Printf("Updated metadata: %s\n", sourcePath)
+	}
+
+	fmt.Printf("Updated Sigma rules in %s\n", rulesDir)
 	if backupPath != "" {
 		fmt.Printf("Previous rules backup: %s\n", backupPath)
 	}
-	if metadataPath != "" {
-		fmt.Printf("Updated metadata: %s\n", metadataPath)
-	}
+	reportPruned(pruneBackups(backupDir, prefix, opts.KeepBackups))
 
-	return nil
+	return outcomeInstalled, nil
 }
 
-func runUpgradeAurora(ctx context.Context, opts upgradeOptions) error {
-	client := &http.Client{Timeout: defaultHTTPTimeout}
-
-	release, err := fetchRelease(ctx, client, opts.Repo, opts.Version, resolveToken(opts.GitHubToken))
+func runUpgradeAurora(ctx context.Context, opts upgradeOptions) (updateOutcome, error) {
+	installPath, backupDir, err := opts.resolvePaths(opts.InstallPath)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	prefix := binaryBackupPrefix(installPath)
+
+	if opts.Rollback {
+		if opts.DryRun {
+			fmt.Printf("[dry-run] Would restore the newest backup of %s from %s\n", installPath, backupDir)
+			return outcomeDryRun, nil
+		}
+		restored, err := rollbackBinary(installPath, backupDir)
+		if err != nil {
+			return 0, err
+		}
+		fmt.Printf("Rolled back %s to the backup %s\n", installPath, restored)
+		return outcomeRolledBack, nil
+	}
+
+	client := &http.Client{Timeout: defaultHTTPTimeout}
+	token := resolveToken(opts.GitHubToken)
+
+	release, err := fetchRelease(ctx, client, opts.apiBase, opts.Repo, opts.Version, token)
+	if err != nil {
+		return 0, err
 	}
 
 	asset, err := selectAuroraAsset(release.Assets, opts.TargetOS, opts.TargetArch, opts.AssetName)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	tmpDir, err := os.MkdirTemp("", "aurora-util-upgrade-*")
 	if err != nil {
-		return fmt.Errorf("creating temp dir: %w", err)
+		return 0, fmt.Errorf("creating temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 
 	archivePath := filepath.Join(tmpDir, "aurora-release"+archiveSuffix(asset.Name))
-	if err := downloadFile(ctx, client, asset.BrowserDownloadURL, resolveToken(opts.GitHubToken), archivePath); err != nil {
-		return err
+	if err := downloadFile(ctx, client, asset.BrowserDownloadURL, token, archivePath); err != nil {
+		return 0, err
 	}
 
 	stagedBinary := filepath.Join(tmpDir, "aurora")
 	entryName, err := extractBestBinaryFromArchive(archivePath, stagedBinary, []string{"aurora", "aurora-linux"})
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	fmt.Printf("Prepared binary from release %s asset %s (%s)\n", release.TagName, asset.Name, entryName)
-	if opts.DryRun {
-		fmt.Printf("[dry-run] Would install binary to %s\n", opts.InstallPath)
-		return nil
-	}
 
-	backupPath, err := installBinaryWithBackup(stagedBinary, opts.InstallPath)
+	newSum, err := fileSHA256(stagedBinary)
 	if err != nil {
-		return err
+		return 0, err
+	}
+	if !opts.Force {
+		if installedSum, err := fileSHA256(installPath); err == nil && installedSum == newSum {
+			fmt.Printf("%s is already the binary of release %s; nothing to do\n", installPath, release.TagName)
+			return outcomeUnchanged, nil
+		}
+		if rejectedBinary(backupDir, prefix, newSum) {
+			fmt.Printf("The binary of release %s was rolled back on this host (%s); not installing it again. Use --force to install it anyway.\n",
+				release.TagName, filepath.Join(backupDir, prefix+rejectedSuffix))
+			return outcomeUnchanged, nil
+		}
 	}
 
-	fmt.Printf("Installed aurora binary to %s\n", opts.InstallPath)
+	if opts.DryRun {
+		fmt.Printf("[dry-run] Would install binary to %s\n", installPath)
+		return outcomeDryRun, nil
+	}
+
+	// Only a binary for this host can be run to check it.
+	var check func(string) error
+	if opts.TargetOS == runtime.GOOS && opts.TargetArch == runtime.GOARCH {
+		check = func(path string) error {
+			out, err := checkBinaryRuns(ctx, path)
+			if err != nil {
+				return fmt.Errorf("refusing the binary of release %s, %s is unchanged: %w", release.TagName, installPath, err)
+			}
+			fmt.Printf("The new binary runs: %s\n", out)
+			return nil
+		}
+	}
+
+	backupPath, err := installBinaryWithBackup(stagedBinary, installPath, backupDir, check)
+	if err != nil {
+		return 0, err
+	}
+
+	fmt.Printf("Installed aurora binary to %s\n", installPath)
 	if backupPath != "" {
 		fmt.Printf("Previous binary backup: %s\n", backupPath)
 	}
-	return nil
+	reportPruned(pruneBackups(backupDir, prefix, opts.KeepBackups))
+	return outcomeInstalled, nil
+}
+
+// treeMatches reports whether dir holds at least one file and its treeSHA256
+// is want.
+func treeMatches(dir, want string) bool {
+	if want == "" {
+		return false
+	}
+	sum, files, err := treeSHA256(dir)
+	return err == nil && files > 0 && sum == want
+}
+
+// reportPruned prints the backups pruneBackups deleted; failing to delete one
+// is only a warning.
+func reportPruned(removed []string, err error) {
+	for _, path := range removed {
+		fmt.Printf("Removed old backup: %s\n", path)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+	}
 }
 
 func runCollectProfile(ctx context.Context, opts profileCaptureOptions) error {
@@ -366,12 +603,14 @@ func normalizePprofBaseURL(raw string) (string, error) {
 	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
-func fetchRelease(ctx context.Context, client *http.Client, repo, version, token string) (githubRelease, error) {
+// fetchRelease fetches the metadata of a release from the GitHub API at
+// apiBase ("" for api.github.com).
+func fetchRelease(ctx context.Context, client *http.Client, apiBase, repo, version, token string) (githubRelease, error) {
 	if !validRepo(repo) {
 		return githubRelease{}, fmt.Errorf("invalid --repo value %q, expected owner/repo", repo)
 	}
 
-	endpoint := releaseEndpoint(repo, version)
+	endpoint := releaseEndpointAt(apiBase, repo, version)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return githubRelease{}, fmt.Errorf("creating request: %w", err)
@@ -408,7 +647,14 @@ func fetchRelease(ctx context.Context, client *http.Client, repo, version, token
 }
 
 func releaseEndpoint(repo, version string) string {
-	base := "https://api.github.com/repos/" + repo + "/releases"
+	return releaseEndpointAt(githubAPI, repo, version)
+}
+
+func releaseEndpointAt(apiBase, repo, version string) string {
+	if apiBase == "" {
+		apiBase = githubAPI
+	}
+	base := strings.TrimSuffix(apiBase, "/") + "/repos/" + repo + "/releases"
 	if strings.EqualFold(strings.TrimSpace(version), "latest") || strings.TrimSpace(version) == "" {
 		return base + "/latest"
 	}
@@ -817,72 +1063,6 @@ func extractBestBinaryFromZip(archivePath, outputPath string, preferredNames []s
 	return bestName, nil
 }
 
-func installBinaryWithBackup(sourceBinary, installPath string) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(installPath), 0o755); err != nil {
-		return "", fmt.Errorf("creating install directory: %w", err)
-	}
-
-	stagePath := installPath + ".new"
-	if err := copyFile(sourceBinary, stagePath, 0o755); err != nil {
-		return "", err
-	}
-
-	backupPath := ""
-	if _, err := os.Stat(installPath); err == nil {
-		backupPath = fmt.Sprintf("%s.bak.%s", installPath, timestampSuffix())
-		if err := os.Rename(installPath, backupPath); err != nil {
-			_ = os.Remove(stagePath)
-			return "", fmt.Errorf("creating backup %q: %w", backupPath, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		_ = os.Remove(stagePath)
-		return "", fmt.Errorf("checking existing install path %q: %w", installPath, err)
-	}
-
-	if err := os.Rename(stagePath, installPath); err != nil {
-		if backupPath != "" {
-			_ = os.Rename(backupPath, installPath)
-		}
-		_ = os.Remove(stagePath)
-		return "", fmt.Errorf("installing new binary: %w", err)
-	}
-
-	return backupPath, nil
-}
-
-func replaceDirectoryWithBackup(sourceDir, targetDir string) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(targetDir), 0o755); err != nil {
-		return "", fmt.Errorf("creating target parent directory: %w", err)
-	}
-
-	stageDir := fmt.Sprintf("%s.new.%s", targetDir, timestampSuffix())
-	if err := copyDir(sourceDir, stageDir); err != nil {
-		return "", err
-	}
-
-	backupPath := ""
-	if _, err := os.Stat(targetDir); err == nil {
-		backupPath = fmt.Sprintf("%s.bak.%s", targetDir, timestampSuffix())
-		if err := os.Rename(targetDir, backupPath); err != nil {
-			_ = os.RemoveAll(stageDir)
-			return "", fmt.Errorf("creating backup %q: %w", backupPath, err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		_ = os.RemoveAll(stageDir)
-		return "", fmt.Errorf("checking existing target directory %q: %w", targetDir, err)
-	}
-
-	if err := os.Rename(stageDir, targetDir); err != nil {
-		if backupPath != "" {
-			_ = os.Rename(backupPath, targetDir)
-		}
-		_ = os.RemoveAll(stageDir)
-		return "", fmt.Errorf("installing new directory: %w", err)
-	}
-
-	return backupPath, nil
-}
-
 func copyDir(sourceDir, destinationDir string) error {
 	return filepath.Walk(sourceDir, func(sourcePath string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
@@ -958,25 +1138,14 @@ func writeReaderToFile(outputPath string, reader io.Reader, mode os.FileMode) er
 	return nil
 }
 
-func writeSignatureSourceMetadata(rulesDir, repo string, release githubRelease, archiveURL, includedPath string) (string, error) {
-	sigmaRulesRoot := findAncestorDir(rulesDir, "sigma-rules")
-	if sigmaRulesRoot == "" {
-		return "", nil
+// writeSignatureSource writes the SOURCE.txt at path that describes rules
+// installed from src.
+func writeSignatureSource(path string, src signatureSource) error {
+	content := src.format() + "updated_at=" + time.Now().UTC().Format(time.RFC3339) + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
 	}
-
-	metadataPath := filepath.Join(sigmaRulesRoot, "SOURCE.txt")
-	content := fmt.Sprintf(
-		"repo=https://github.com/%s\nrelease=%s\narchive=%s\nupdated_at=%s\nincluded_path=%s\n",
-		repo,
-		release.TagName,
-		archiveURL,
-		time.Now().UTC().Format(time.RFC3339),
-		includedPath,
-	)
-	if err := os.WriteFile(metadataPath, []byte(content), 0o644); err != nil {
-		return "", fmt.Errorf("writing %s: %w", metadataPath, err)
-	}
-	return metadataPath, nil
+	return nil
 }
 
 func findAncestorDir(candidatePath, dirName string) string {
