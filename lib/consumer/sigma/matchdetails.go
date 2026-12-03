@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
+	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
 	sigmaengine "github.com/Nextron-Labs/aurora-linux/third_party/go-sigma-rule-engine"
 	log "github.com/sirupsen/logrus"
 	yaml "gopkg.in/yaml.v2"
@@ -42,6 +43,11 @@ type ruleFieldPattern struct {
 type fieldPatternMatch struct {
 	Field   string
 	Pattern string
+	// Value is the event's value that matched. Selection is the detection
+	// item ("selection_files") the match came from; a match without a Field
+	// only records that an item without field patterns (a keyword list) matched.
+	Value     string
+	Selection string
 }
 
 func ruleLookupKey(id, title string) string {
@@ -121,15 +127,21 @@ func (s *SigmaConsumer) addRuleMetadataFields(fields log.Fields, lookupKey strin
 	}
 }
 
-func (s *SigmaConsumer) addMatchEvidenceFields(fields log.Fields, lookupKey string, event provider.Event) {
+// addMatchEvidenceFields adds the flat evidence fields to an alert and returns
+// the matches they were built from.
+func (s *SigmaConsumer) addMatchEvidenceFields(fields log.Fields, lookupKey string, event provider.Event) []fieldPatternMatch {
 	meta, ok := s.ruleMeta[lookupKey]
 	if !ok || meta.Tree == nil || meta.Tree.Root == nil {
-		return
+		return nil
 	}
 
 	matches := collectRuleMatchEvidence(meta, event)
 	if len(matches) == 0 {
-		return
+		return nil
+	}
+
+	if selections := matchedSelections(matches); len(selections) > 0 {
+		fields["sigma_match_selections"] = selections
 	}
 
 	matchFields, matchDetails, matchStrings := formatMatchEvidence(matches)
@@ -142,6 +154,24 @@ func (s *SigmaConsumer) addMatchEvidenceFields(fields log.Fields, lookupKey stri
 	if len(matchStrings) > 0 {
 		fields["sigma_match_strings"] = matchStrings
 	}
+	return matches
+}
+
+// matchedSelections lists the detection items (selection_files, ...) that
+// matched, sorted.
+func matchedSelections(matches []fieldPatternMatch) []string {
+	seen := make(map[string]struct{})
+	for _, m := range matches {
+		if m.Selection != "" {
+			seen[m.Selection] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func collectRuleMatchEvidence(meta ruleMetadata, event provider.Event) []fieldPatternMatch {
@@ -160,6 +190,10 @@ func evalBranchForEvidence(
 	meta ruleMetadata,
 ) (bool, bool, []fieldPatternMatch) {
 	switch b := branch.(type) {
+	case sigmaengine.NamedBranch:
+		return namedBranchEvidence(b, event, negated, meta)
+	case *sigmaengine.NamedBranch:
+		return namedBranchEvidence(*b, event, negated, meta)
 	case sigmaengine.NodeSimpleAnd:
 		allMatches := make([]fieldPatternMatch, 0)
 		for _, child := range b {
@@ -259,6 +293,29 @@ func evalBranchForEvidence(
 	}
 }
 
+// namedBranchEvidence evaluates one detection item and labels its evidence
+// with the item's name.
+func namedBranchEvidence(
+	n sigmaengine.NamedBranch,
+	event sigmaengine.Event,
+	negated bool,
+	meta ruleMetadata,
+) (bool, bool, []fieldPatternMatch) {
+	match, applicable, matches := evalBranchForEvidence(n.B, event, negated, meta)
+	if !match || !applicable || negated {
+		return match, applicable, matches
+	}
+	for i := range matches {
+		if matches[i].Selection == "" {
+			matches[i].Selection = n.Name
+		}
+	}
+	if len(matches) == 0 {
+		matches = []fieldPatternMatch{{Selection: n.Name}}
+	}
+	return true, true, matches
+}
+
 func collectSelectionEvidence(sel sigmaengine.Selection, event sigmaengine.Event, meta ruleMetadata) []fieldPatternMatch {
 	matches := make([]fieldPatternMatch, 0)
 
@@ -280,6 +337,7 @@ func collectSelectionEvidence(sel sigmaengine.Selection, event sigmaengine.Event
 			matches = append(matches, fieldPatternMatch{
 				Field:   item.Key,
 				Pattern: pattern,
+				Value:   value,
 			})
 		}
 	}
@@ -302,6 +360,7 @@ func collectSelectionEvidence(sel sigmaengine.Selection, event sigmaengine.Event
 			matches = append(matches, fieldPatternMatch{
 				Field:   item.Key,
 				Pattern: pattern,
+				Value:   strconv.Itoa(value),
 			})
 		}
 	}
@@ -680,4 +739,76 @@ func stringifyRuleMetadataValue(value interface{}) string {
 	default:
 		return strings.TrimSpace(fmt.Sprint(cur))
 	}
+}
+
+// thorReasons groups the evidence by detection item: one THOR reason for each
+// item of the rule that matched (selection_files, selection_chage, ...), sorted
+// by item name. clean holds the event's values as they may be logged: matched
+// values are taken from it, not from the raw event, because redaction of
+// arguments depends on the arguments around them (the value after --password).
+func thorReasons(meta ruleMetadata, matches []fieldPatternMatch, clean map[string]string) []thorv3.Reason {
+	bySelection := make(map[string][]fieldPatternMatch)
+	for _, m := range matches {
+		if m.Selection != "" {
+			bySelection[m.Selection] = append(bySelection[m.Selection], m)
+		}
+	}
+	names := matchedSelections(matches)
+
+	date := meta.Modified
+	if date == "" {
+		date = meta.Date
+	}
+	sig := thorv3.Signature{
+		Score:          thorv3.ScoreForSigmaLevel(meta.Level),
+		Class:          thorv3.ClassSigmaRule,
+		Refs:           meta.References,
+		Date:           date,
+		Tags:           meta.Tags,
+		Rulename:       meta.Title,
+		Description:    meta.Description,
+		Author:         meta.Author,
+		ID:             meta.ID,
+		FalsePositives: meta.FalsePositives,
+	}
+
+	reasons := make([]thorv3.Reason, 0, len(names))
+	for _, name := range names {
+		items := bySelection[name]
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].Field != items[j].Field {
+				return items[i].Field < items[j].Field
+			}
+			return items[i].Pattern < items[j].Pattern
+		})
+		var out []thorv3.Match
+		seen := make(map[thorv3.Match]struct{})
+		for _, m := range items {
+			if m.Field == "" {
+				continue // a keyword item has no field to show
+			}
+			tm := thorv3.Match{Field: m.Field, Pattern: m.Pattern, Value: cleanValue(clean, m.Field)}
+			if _, dup := seen[tm]; dup {
+				continue
+			}
+			seen[tm] = struct{}{}
+			out = append(out, tm)
+		}
+		reasons = append(reasons, thorv3.Reason{
+			Summary:   fmt.Sprintf("Sigma rule %s (%s)", meta.Title, name),
+			Signature: sig,
+			Matches:   out,
+		})
+	}
+	return reasons
+}
+
+// cleanValue returns the redacted value of an event field. The rule engine
+// looks fields up by their exact name, so this does too. A field missing from
+// the event is never filled from the raw value, which may hold a secret.
+func cleanValue(clean map[string]string, field string) string {
+	if v, ok := clean[field]; ok {
+		return v
+	}
+	return "[unavailable]"
 }

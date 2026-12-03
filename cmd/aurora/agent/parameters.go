@@ -32,6 +32,11 @@ type Parameters struct {
 	// JSONOutput enables JSON output format.
 	JSONOutput bool
 
+	// JSONFormat selects the layout of JSON output: "thor-v3" (default), the
+	// THOR JSON log format version 3.0.0, or "aurora", the layout that Aurora
+	// used before. An empty value means "thor-v3".
+	JSONFormat string
+
 	// LowPrio lowers process scheduling priority for reduced host impact.
 	LowPrio bool
 
@@ -174,5 +179,6 @@ func DefaultParameters() Parameters {
 		MinLevel:             "medium",
 		StatsInterval:        60,
 		SigmaNoCollapseWS:    true,
+		JSONFormat:           jsonFormatThorV3,
 	}
 }

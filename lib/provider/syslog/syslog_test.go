@@ -13,6 +13,7 @@ import (
 
 	"github.com/Nextron-Labs/aurora-linux/lib/consumer/sigma"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
+	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -297,5 +298,53 @@ func TestEmbeddedAlertMarkersDoNotHideLines(t *testing.T) {
 	}
 	if len(got) != len(lines) {
 		t.Fatalf("got %d of %d lines", len(got), len(lines))
+	}
+}
+
+// Aurora's alerts in the THOR v3 format must not be re-ingested either. The
+// lines here come from the real THOR v3 formatter.
+func TestThorV3SelfAlertLinesAreSkipped(t *testing.T) {
+	f := &thorv3.Formatter{Hostname: "h", ScanID: "S-abcdefghijkl"}
+	format := func(msg string, level log.Level, data log.Fields) string {
+		line, err := f.Format(&log.Entry{Time: time.Now(), Level: level, Message: msg, Data: data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(line))
+	}
+	payload := func(module, message string) log.Fields {
+		return log.Fields{thorv3.PayloadField: &thorv3.Payload{
+			Module: module, Message: message, EventID: 200, Fields: map[string]string{"type": "PATH"}, Score: 60,
+			Reasons: []thorv3.Reason{{Summary: "r", Signature: thorv3.Signature{Class: thorv3.ClassSigmaRule}}},
+		}}
+	}
+
+	own := []string{
+		format("Sigma match", log.WarnLevel, payload("Sigma", "Sigma match: Some rule")),
+		format("IOC match", log.ErrorLevel, payload("IOC", "IOC match: Filename IOC")),
+		format("Aurora tamper alert: killed by root", log.WarnLevel, log.Fields{"alert_type": "tamper", "tamper_kind": "signal"}),
+	}
+	foreign := []string{
+		// A THOR scan of another module, a plain Aurora message, and a message
+		// that only imitates a tamper alert.
+		format("Suspicious file found", log.WarnLevel, payload("Filescan", "Suspicious file found")),
+		format("Sigma rules loaded", log.InfoLevel, log.Fields{"loaded": 3}),
+		format("Aurora tamper alert: x", log.WarnLevel, log.Fields{"no_alert_type": "x"}),
+	}
+
+	p := New(nil, false)
+	var got []provider.Event
+	cb := func(e provider.Event) { got = append(got, e) }
+	for _, l := range own {
+		p.handleLine("Nov  9 08:00:00 h app[1]: "+l, "t", cb)
+	}
+	if len(got) != 0 {
+		t.Fatalf("%d of Aurora's own THOR v3 alerts were ingested", len(got))
+	}
+	for _, l := range foreign {
+		p.handleLine("Nov  9 08:00:00 h app[1]: "+l, "t", cb)
+	}
+	if len(got) != len(foreign) {
+		t.Fatalf("got %d of %d foreign lines; only Aurora's own alerts may be skipped", len(got), len(foreign))
 	}
 }

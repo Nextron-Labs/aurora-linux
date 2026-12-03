@@ -64,24 +64,71 @@ Each source and its fields are described in [Detection](docs/detection.md).
 
 ## Example Alert
 
-Abridged JSON output for the SigmaHQ rule "Decode Base64 Encoded Text":
+JSON output (`--json`) follows the [THOR JSON log format 3.0.0](https://github.com/NextronSystems/jsonlog), so Aurora and THOR logs share one structure. Abridged output for the SigmaHQ rule "Decode Base64 Encoded Text":
 
 ```json
 {
-  "level": "low",
-  "message": "Sigma match",
-  "sigma_title": "Decode Base64 Encoded Text",
-  "rule_level": "low",
-  "sigma_match_strings": ["'-d' in CommandLine", "'/base64' in Image"],
-  "Image": "/usr/bin/base64",
-  "CommandLine": "base64 -d /tmp/encoded_payload.b64",
-  "ParentImage": "/usr/bin/bash",
-  "User": "root",
-  "timestamp": "2026-11-30T12:00:00.018417Z"
+  "type": "THOR assessment",
+  "meta": {
+    "time": "2026-11-30T12:00:00.018417Z",
+    "level": "Notice",
+    "module": "Sigma",
+    "scan_id": "S-pSxgCmyvvfs",
+    "event_id": "887f812c-4d55-4aec-bc89-75d94d819795",
+    "hostname": "web01"
+  },
+  "message": "Sigma match: Decode Base64 Encoded Text",
+  "score": 40,
+  "subject": {
+    "type": "process",
+    "pid": 8421,
+    "name": "base64",
+    "command": "base64 -d /tmp/encoded_payload.b64",
+    "owner": "root",
+    "image": {
+      "type": "file",
+      "path": "/usr/bin/base64"
+    },
+    "parent_info": {
+      "pid": 8400,
+      "exe": "/usr/bin/bash",
+      "command": "bash"
+    }
+  },
+  "reasons": [
+    {
+      "type": "reason",
+      "summary": "Sigma rule Decode Base64 Encoded Text (selection)",
+      "signature": {
+        "score": 40,
+        "kind": "Sigma Rule",
+        "rule_name": "Decode Base64 Encoded Text",
+        "id": "e2072cab-8c9a-459b-b63c-40ae79e27031"
+      },
+      "matched": [
+        {
+          "data": {
+            "data": "-d",
+            "encoding": "plain"
+          },
+          "field": "/command"
+        },
+        {
+          "data": {
+            "data": "/base64",
+            "encoding": "plain"
+          },
+          "field": "/image/path"
+        }
+      ]
+    }
+  ],
+  "reason_count": 1,
+  "log_version": "v3.0.0"
 }
 ```
 
-Full alerts also carry the rule's metadata and every event field. See [Alert format](docs/configuration.md#alert-format).
+`score` and `meta.level` come from the rule's level, `subject` is the process, and each entry in `reasons` is one detection item of the rule that matched. Full alerts carry the rule's metadata too, see [Alert format](docs/configuration.md#alert-format). The layout that earlier Aurora versions wrote is still available with `--json-format aurora`.
 
 ## Configuration
 

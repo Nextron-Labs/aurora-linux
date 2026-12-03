@@ -191,3 +191,24 @@ func TestJSONFormatterErrorField(t *testing.T) {
 		t.Fatalf("error = %v, want %q", m["error"], want)
 	}
 }
+
+func TestFormattersSkipInternalFields(t *testing.T) {
+	entry := &log.Entry{
+		Time: time.Now(), Level: log.InfoLevel, Message: "m",
+		Data: log.Fields{"_thor": struct{ X int }{1}, "visible": "yes"},
+	}
+	for name, f := range map[string]log.Formatter{
+		"json": &JSONFormatter{}, "text": &TextFormatter{}, "syslog": &SyslogFormatter{AppName: "aurora"},
+	} {
+		out, err := f.Format(entry)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if strings.Contains(string(out), "_thor") {
+			t.Errorf("%s output contains the internal field: %s", name, out)
+		}
+		if !strings.Contains(string(out), "visible") {
+			t.Errorf("%s output lost a normal field: %s", name, out)
+		}
+	}
+}

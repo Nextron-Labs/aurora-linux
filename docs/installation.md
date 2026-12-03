@@ -67,7 +67,7 @@ The service reads `/opt/aurora-linux/config/aurora.env`:
 |---|---|
 | `AURORA_RULES_DIR` | `/opt/aurora-linux/sigma-rules/rules/linux` |
 | `AURORA_LOG_FILE` | `/var/log/aurora-linux/aurora.log` |
-| `AURORA_OUTPUT_FLAG` | `--json` (empty for text output) |
+| `AURORA_OUTPUT_FLAG` | `--json` (empty for text output). JSON uses the [THOR v3 layout](configuration.md#thor-v3-output); an upgrade changes the log layout. To keep the earlier one, put `--json-format aurora` in `AURORA_EXTRA_ARGS`. |
 | `AURORA_EXTRA_ARGS` | Any other flags, e.g. `--min-level high --syslog-log /var/log/auth.log` |
 | `GITHUB_TOKEN` | Not set. A GitHub token for `aurora-util`; the [maintenance job](#scheduled-maintenance) reads it from this file |
 

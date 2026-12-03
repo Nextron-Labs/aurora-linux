@@ -35,6 +35,9 @@ func (f *TextFormatter) Format(entry *log.Entry) ([]byte, error) {
 	_, hasAlertLevel := alertLevel(entry)
 	keys := make([]string, 0, len(entry.Data))
 	for k := range entry.Data {
+		if isInternalField(k) {
+			continue
+		}
 		if k == LevelKey && hasAlertLevel {
 			continue // already printed as the level word
 		}

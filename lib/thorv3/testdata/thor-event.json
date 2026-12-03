@@ -1,0 +1,3918 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.nextron-systems.com/schemas/thorlog/v3/thor-event.json",
+  "$defs": {
+    "AclEntries": {
+      "items": {
+        "$ref": "#/$defs/AclEntry"
+      },
+      "type": "array"
+    },
+    "AclEntry": {
+      "properties": {
+        "group": {
+          "type": "string",
+          "description": "FIXME: Could include information like the original SID"
+        },
+        "access": {
+          "type": "string",
+          "description": "FIXME: Could include the full original byte mask"
+        }
+      },
+      "type": "object",
+      "required": [
+        "group",
+        "access"
+      ]
+    },
+    "AmcacheEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "AmCache entry"
+        },
+        "file": {
+          "$ref": "#/$defs/File"
+        },
+        "sha1": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "desc": {
+          "type": "string"
+        },
+        "first_run": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "product": {
+          "type": "string"
+        },
+        "company": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "file",
+        "sha1",
+        "size",
+        "desc",
+        "first_run",
+        "created",
+        "product",
+        "company"
+      ]
+    },
+    "Ancestor": {
+      "properties": {
+        "per": {
+          "type": "string",
+          "description": "Per describes the action that caused the ancestor to create its child."
+        },
+        "top_level": {
+          "type": "boolean",
+          "description": "TopLevel is true if the ancestor does not have a parent."
+        },
+        "distance": {
+          "type": "integer",
+          "description": "Distance is the number of links between the subject and the ancestor (parent = 1, grandparent = 2, ...)"
+        },
+        "object": {
+          "$ref": "#/$defs/ObservedObject",
+          "description": "Object describes the ancestor."
+        }
+      },
+      "type": "object",
+      "required": [
+        "per",
+        "distance",
+        "object"
+      ]
+    },
+    "Ancestors": {
+      "items": {
+        "$ref": "#/$defs/Ancestor"
+      },
+      "type": "array"
+    },
+    "AntiVirusExclude": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "antivirus exclusion"
+        },
+        "exclusion_type": {
+          "type": "string"
+        },
+        "exclusion": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "exclusion_type",
+        "exclusion"
+      ]
+    },
+    "AntiVirusProduct": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "antivirus product"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "signature_status": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "name",
+        "status",
+        "signature_status",
+        "path"
+      ]
+    },
+    "ArrowStringList": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "description": "ArrowStringList is a list of strings with an arrow-separated string representation."
+    },
+    "Assessment": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "THOR assessment"
+        },
+        "meta": {
+          "$ref": "#/$defs/LogEventMetadata"
+        },
+        "message": {
+          "type": "string",
+          "description": "Text is the message THOR printed for this assessment.\nThis is usually a summary based on this assessment's subject and level."
+        },
+        "score": {
+          "type": "integer",
+          "description": "Score is a metric that combines severity and certainty. The score is always in a range of 0 to 100;\n0 indicates that the assessment found no suspicious indicators, whereas 100 indicates very high\nseverity and certainty."
+        },
+        "subject": {
+          "$ref": "#/$defs/ObservedObject",
+          "description": "Subject is the object assessed by THOR."
+        },
+        "reasons": {
+          "oneOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Reason"
+              },
+              "type": "array",
+              "description": "Reasons describes the indicators that contributed to the score.\nThis list is not necessarily comprehensive; THOR may cut off all reasons after the first few.\nIf this is the case, an Issue with category IssueCategoryTruncated pointing to this field will be present."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason_count": {
+          "type": "integer",
+          "description": "ReasonCount contains the total number of reasons (before any truncations)."
+        },
+        "ancestors": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Ancestors",
+              "description": "Ancestors contains information about objects that are the subject's ancestors.\n\nE.g. if the subject is a file in a nested ZIP, all the ZIPs (the topmost one and each nested one) are ancestors.\nAncestors does not necessarily include information about all ancestors, but it will always include information about at least the topmost ancestor and the parent."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "derivatives": {
+          "oneOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Derivative"
+              },
+              "type": "array",
+              "description": "Derivatives contains information about objects that have been referenced in the subject."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array",
+          "description": "Issues lists any problems that THOR encountered when trying to create a JSON struct for this assessment.\nThis may include e.g. overly long fields that were truncated, fields that could not be rendered to JSON,\nor similar problems."
+        },
+        "log_version": {
+          "type": "string",
+          "description": "LogVersion describes the jsonlog version that this event was created with."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "meta",
+        "message",
+        "score",
+        "subject",
+        "reasons",
+        "ancestors",
+        "derivatives",
+        "log_version"
+      ],
+      "description": "Assessment is a summary of a Subject's analysis by THOR."
+    },
+    "AtJob": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "at job"
+        },
+        "command": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/$defs/File"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "command",
+        "image"
+      ]
+    },
+    "AuditLogEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "audit log entry"
+        },
+        "entry": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "entry"
+      ]
+    },
+    "AuthorizedKeysEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "authorized_keys entry"
+        },
+        "key_type": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "comment": {
+          "type": "string"
+        },
+        "line": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "key_type",
+        "key",
+        "comment",
+        "line"
+      ]
+    },
+    "AutorunEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "autorun entry"
+        },
+        "autorun_type": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/$defs/File"
+        },
+        "arguments": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "launch_string": {
+          "type": "string"
+        },
+        "old_md5": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "autorun_type",
+        "location",
+        "image",
+        "arguments",
+        "entry",
+        "launch_string"
+      ]
+    },
+    "BeaconConfig": {
+      "properties": {
+        "beacon_type": {
+          "type": "string"
+        },
+        "c2": {
+          "type": "string"
+        },
+        "port": {
+          "type": "string"
+        },
+        "spawn_to": {
+          "type": "string"
+        },
+        "injection_process": {
+          "type": "string"
+        },
+        "pipe_name": {
+          "type": "string"
+        },
+        "user_agent": {
+          "type": "string"
+        },
+        "proxy": {
+          "type": "string"
+        },
+        "full_config": {
+          "type": "object",
+          "description": "FullConfig is the full configuration of the beacon.\nFor now, it is filled with strings only until we refactor the parsing module."
+        },
+        "cipher_parameters": {
+          "$ref": "#/$defs/CipherParameters",
+          "description": "CipherParameters contains information about how the beacon is hidden in the file."
+        }
+      },
+      "type": "object",
+      "required": [
+        "beacon_type",
+        "c2",
+        "port",
+        "spawn_to",
+        "injection_process",
+        "pipe_name",
+        "user_agent",
+        "proxy",
+        "full_config",
+        "cipher_parameters"
+      ]
+    },
+    "CipherParameters": {
+      "properties": {
+        "xaf_encoded": {
+          "type": "boolean"
+        },
+        "xaf_encoding_anchor": {
+          "type": "integer"
+        },
+        "xor_key": {
+          "type": "integer"
+        },
+        "beacon_offset": {
+          "type": "integer"
+        },
+        "beacon_length": {
+          "type": "integer"
+        },
+        "block_start": {
+          "$ref": "#/$defs/firstBytesJson"
+        },
+        "pairwise_swapped": {
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": [
+        "xaf_encoded",
+        "xaf_encoding_anchor",
+        "xor_key",
+        "beacon_offset",
+        "beacon_length",
+        "block_start",
+        "pairwise_swapped"
+      ]
+    },
+    "CronJob": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "cron job"
+        },
+        "user": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "user",
+        "schedule",
+        "command"
+      ]
+    },
+    "DeepDiveChunk": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "file chunk"
+        },
+        "chunk_offset": {
+          "type": "integer"
+        },
+        "chunk_end": {
+          "type": "integer"
+        },
+        "content": {
+          "$ref": "#/$defs/SparseData"
+        },
+        "beacon_config": {
+          "$ref": "#/$defs/BeaconConfig",
+          "description": "BeaconConfig contains information about a Cobalt Strike Beacon if the file contains one."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "chunk_offset",
+        "chunk_end",
+        "content"
+      ]
+    },
+    "Derivative": {
+      "properties": {
+        "via": {
+          "type": "string",
+          "description": "Via is a reference to the field that contains a link to Object."
+        },
+        "object": {
+          "$ref": "#/$defs/ObservedObject",
+          "description": "Object is the object that is derived from the assessment's Subject."
+        }
+      },
+      "type": "object",
+      "required": [
+        "via",
+        "object"
+      ]
+    },
+    "DetectionAddEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "DetectionAdd MPLog entry"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "threat_name": {
+          "type": "string"
+        },
+        "detected": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "time",
+        "threat_name",
+        "detected"
+      ],
+      "description": "DetectionAddEntry represents a detection event in the Microsoft Protection Log."
+    },
+    "DnsCacheEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "DNS cache entry"
+        },
+        "host": {
+          "type": "string"
+        },
+        "ip": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "host",
+        "ip"
+      ]
+    },
+    "DoublePulsarHandshake": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "DoublePulsar Handshake"
+        },
+        "handshake_type": {
+          "type": "string",
+          "description": "SMB or RDP"
+        },
+        "key": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "handshake_type"
+      ]
+    },
+    "EBPFAttachTarget": {
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "uprobe / tracepoint / cgroup specific; the path of the hooked ELF / tracepoint / cgroup, respectively"
+        },
+        "pid": {
+          "type": "integer",
+          "description": "uprobe specific; the PID of the hooked process, or nothing if the probe is for all processes"
+        },
+        "symbols": {
+          "$ref": "#/$defs/StringList",
+          "description": "uprobe / kprobe specific; the symbols that are hooked"
+        },
+        "interface": {
+          "type": "string",
+          "description": "netkit / TCX / XDP specific; Network interface that the eBPF is attached to"
+        },
+        "object_id": {
+          "type": "integer",
+          "description": "netns / tracing / perf event specific; ID of the object attached to"
+        },
+        "protocol": {
+          "type": "string",
+          "description": "netfilter specific; Protocol family (IPv4 or IPv6)"
+        },
+        "hook": {
+          "type": "string",
+          "description": "netfilter specific; Hook (prerouting, postrouting, forward, local in, or local out)"
+        },
+        "priority": {
+          "type": "integer",
+          "description": "netfilter specific; Priority (lower is executed earlier)"
+        }
+      },
+      "type": "object",
+      "description": "EBPFAttachTarget describes the target that a BPF program is attached to."
+    },
+    "EBPFProgram": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "eBPF program"
+        },
+        "tag": {
+          "type": "string",
+          "description": "Tag is a hash calculated by the kernel over the program instructions.\nIt can be used to uniquely identify the attached program."
+        },
+        "user": {
+          "type": "string",
+          "description": "User that loaded the eBPF program"
+        },
+        "name": {
+          "type": "string",
+          "description": "Program name"
+        },
+        "size": {
+          "type": "integer",
+          "description": "Size of the loaded program.\n\nThis relates to instructions that have already been rewritten by the kernel;\nas such, it does not have to be the exact size of the instructions that were passed\nwhen the program was loaded."
+        },
+        "maps": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Maps used by this program"
+        },
+        "functions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Functions declared by this program"
+        },
+        "load_time": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when this program was loaded"
+        },
+        "memory_locked": {
+          "type": "integer",
+          "description": "RAM locked by this eBPF program"
+        },
+        "link_type": {
+          "type": "string",
+          "description": "Type of object the eBPF program is attached to (kprobe, syscall, tracepoint, ...)"
+        },
+        "program_type": {
+          "type": "string",
+          "description": "eBPF program type, i.e. whether this is a program for packet inspection / kprobe / tracepoint / ..."
+        },
+        "attach_target": {
+          "$ref": "#/$defs/EBPFAttachTarget",
+          "description": "The object the eBPF program is attached to.\n\nDepending on the LinkType, different fields will be present in this struct."
+        },
+        "content": {
+          "$ref": "#/$defs/SparseData",
+          "description": "Content contains extracts from the kernel translated instructions that are\nrelevant for matches on this program."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "tag",
+        "user",
+        "name",
+        "size",
+        "maps",
+        "functions",
+        "load_time",
+        "memory_locked",
+        "link_type",
+        "program_type",
+        "attach_target"
+      ],
+      "description": "EBPFProgram describes an eBPF program attached to a specific endpoint in the kernel."
+    },
+    "EmsDetectionEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "EMS detection MPLog entry"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "threat_name": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "time",
+        "threat_name",
+        "pid"
+      ],
+      "description": "EmsDetectionEntry represents an event in the Microsoft Protection Log that lists a detection on process behaviour."
+    },
+    "EndOfLifeReport": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "end of life report"
+        },
+        "version": {
+          "type": "string"
+        },
+        "end_of_life": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "version",
+        "end_of_life"
+      ]
+    },
+    "EnvironmentVariable": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "environment variable"
+        },
+        "variable": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "variable",
+        "value"
+      ]
+    },
+    "EstimatedImpactEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "EstimatedImpact MPLog entry"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "image": {
+          "type": "string"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "time",
+        "image",
+        "pid",
+        "file"
+      ],
+      "description": "EstimatedImpactEntry represents an event in the Microsoft Protection Log that lists the impact of a specific file on the monitoring of a process."
+    },
+    "EventlogProcessStart": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "process start"
+        },
+        "process": {
+          "type": "string"
+        },
+        "start_times": {
+          "items": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "type": "array"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "process",
+        "start_times",
+        "count"
+      ]
+    },
+    "ExecutionTimes": {
+      "items": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "type": "array"
+    },
+    "File": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "file"
+        },
+        "path": {
+          "type": "string",
+          "description": "Path is the full path of the file (possibly including archives, e.g. /path/to/archive.zip/file.txt)"
+        },
+        "exists": {
+          "type": "string",
+          "description": "Exists is a flag indicating whether the file exists or not. This is useful for files that are referenced elsewhere, but do not necessarily exist."
+        },
+        "extension": {
+          "type": "string",
+          "description": "Extension is the file extension of the file (e.g. .txt, .exe, etc.)"
+        },
+        "mode": {
+          "type": "string",
+          "description": "FileMode is the type of the file (e.g. file, directory, symlink, etc.)"
+        },
+        "magic_header": {
+          "type": "string",
+          "description": "MagicHeader is the magic header of the file (e.g. PE, ZIP, etc.)"
+        },
+        "hashes": {
+          "$ref": "#/$defs/FileHashes",
+          "description": "FileHashes contains the MD5, SHA1, and SHA256 hashes of the file, provided that the file is regular and could be read"
+        },
+        "first_bytes": {
+          "$ref": "#/$defs/firstBytesJson",
+          "description": "FirstBytes contains the first bytes of the file"
+        },
+        "file_times": {
+          "$ref": "#/$defs/Filetimes",
+          "description": "Filetimes contains the file times of the file (e.g. created, modified, accessed, etc.)"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "permissions": {
+          "$ref": "#/$defs/Permissions",
+          "description": "Permissions contains the permissions of the file. This can be either Unix or Windows permissions."
+        },
+        "pe_info": {
+          "$ref": "#/$defs/PeInfo",
+          "description": "PeInfo contains information about the PE file, if the file is a PE file"
+        },
+        "target": {
+          "type": "string",
+          "description": "Target is only set for symlinks and contains the target path of the symlink"
+        },
+        "unpack_source": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ArrowStringList",
+              "description": "UnpackSource is set for files that originate from another, unpacked file (possibly with multiple layers of unpacking)"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link_info": {
+          "$ref": "#/$defs/LinkInfo",
+          "description": "LinkInfo contains information about the link, if the file is a windows link file (.lnk)"
+        },
+        "recycle_bin_info": {
+          "$ref": "#/$defs/RecycleBinIndexFile",
+          "description": "RecycleBinInfo contains information about the file if it was in the recycle bin"
+        },
+        "wer_info": {
+          "$ref": "#/$defs/WERCrashReport",
+          "description": "WERInfo contains information about the file if it was a Windows Error Reporting crash report"
+        },
+        "content": {
+          "$ref": "#/$defs/SparseData",
+          "description": "Content contains extracts from the content of the file, typically focusing on any matched patterns."
+        },
+        "beacon_config": {
+          "$ref": "#/$defs/BeaconConfig",
+          "description": "BeaconConfig contains information about a Cobalt Strike Beacon if the file contains one."
+        },
+        "virustotal": {
+          "$ref": "#/$defs/VirusTotalInformation",
+          "description": "VirusTotalInfo contains information about the file from VirusTotal"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "path",
+        "exists",
+        "extension"
+      ]
+    },
+    "FileHashes": {
+      "properties": {
+        "md5": {
+          "type": "string"
+        },
+        "sha1": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "md5",
+        "sha1",
+        "sha256"
+      ]
+    },
+    "Filetimes": {
+      "properties": {
+        "modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "accessed": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "changed": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "usn_change_time": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamps that are not always available, but only set if timestomping is detected"
+        },
+        "mft_file_name_modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "mft_file_name_accessed": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "mft_file_name_changed": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "mft_file_name_created": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "modified"
+      ]
+    },
+    "FirewallRule": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "firewall rule"
+        },
+        "path": {
+          "type": "string"
+        },
+        "local_ports": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remote_ports": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local_ips": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remote_ips": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "allow": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "inbound": {
+          "type": "boolean"
+        },
+        "protocol": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "path",
+        "local_ports",
+        "remote_ports",
+        "local_ips",
+        "remote_ips",
+        "name",
+        "allow",
+        "enabled",
+        "inbound",
+        "protocol"
+      ]
+    },
+    "GroupsXmlUser": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "groups.xml user"
+        },
+        "user": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "user",
+        "password"
+      ]
+    },
+    "HostsFileEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "hosts file entry"
+        },
+        "host": {
+          "type": "string"
+        },
+        "ip": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "host",
+        "ip"
+      ]
+    },
+    "HotfixSummary": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "hotfix summary"
+        },
+        "last_hotfix": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "last_hotfix"
+      ]
+    },
+    "InitdService": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "init.d service"
+        },
+        "file": {
+          "$ref": "#/$defs/File"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "file"
+      ]
+    },
+    "Issue": {
+      "properties": {
+        "affected": {
+          "type": "string",
+          "description": "Affected is the path to the substructure that is related to the issue.\nIf the issue can't be related to a specific substructure, this may be null."
+        },
+        "category": {
+          "type": "string",
+          "description": "Category is a human-readable description of the issue category."
+        },
+        "description": {
+          "type": "string",
+          "description": "Description is a human-readable description of the issue."
+        }
+      },
+      "type": "object",
+      "required": [
+        "affected",
+        "category",
+        "description"
+      ],
+      "description": "Issue describes a problem that occurred during the assessment of a scan target like a file or process."
+    },
+    "JournaldEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "journal log entry"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "details": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "time",
+        "details"
+      ]
+    },
+    "JumplistEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "jump list entry"
+        },
+        "path": {
+          "type": "string"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "last_access": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "access_count": {
+          "type": "integer"
+        },
+        "netbios_name": {
+          "type": "string"
+        },
+        "object_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "volume_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "birth_volume_id": {
+          "$ref": "#/$defs/UUID"
+        },
+        "entry_id": {
+          "type": "integer"
+        },
+        "checksum": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "path",
+        "pinned",
+        "last_access",
+        "access_count",
+        "netbios_name",
+        "object_id",
+        "volume_id",
+        "birth_volume_id",
+        "entry_id",
+        "checksum"
+      ]
+    },
+    "KnowledgeDBEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "KnowledgeDB entry"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "started": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "duration": {
+          "type": "integer"
+        },
+        "primary_key": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "entry",
+        "created",
+        "started",
+        "duration",
+        "primary_key"
+      ]
+    },
+    "LinkInfo": {
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "string"
+        },
+        "command_line": {
+          "type": "string"
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "accessed": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "target",
+        "arguments",
+        "command_line",
+        "created",
+        "modified",
+        "accessed"
+      ]
+    },
+    "LinuxKernelModule": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "Linux kernel module"
+        },
+        "name": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "included_in_kernel": {
+          "type": "boolean",
+          "description": "Whether this modules was compiled into the kernel"
+        },
+        "ref_count": {
+          "type": "integer"
+        },
+        "used_by": {
+          "$ref": "#/$defs/StringList"
+        },
+        "version": {
+          "type": "string"
+        },
+        "parameters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "load_state": {
+          "type": "string",
+          "description": "Current load state of the module: \"Live\", \"Loading\", or \"Unloading\" (from /proc/modules)"
+        },
+        "file": {
+          "$ref": "#/$defs/File"
+        },
+        "description": {
+          "$ref": "#/$defs/StringList"
+        },
+        "author": {
+          "type": "string"
+        },
+        "in_proc_modules": {
+          "type": "boolean",
+          "description": "Indicates if this module was found in /proc/modules (currently loaded modules)"
+        },
+        "in_sys_module": {
+          "type": "boolean",
+          "description": "Indicates the kernel exposes this module under /sys/module (sysfs entry present)."
+        },
+        "in_vmallocinfo": {
+          "type": "boolean",
+          "description": "Indicates if this module was found in /proc/vmallocinfo (modules with vmalloc allocations)"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "name",
+        "included_in_kernel",
+        "ref_count",
+        "used_by",
+        "version",
+        "file",
+        "description",
+        "author",
+        "in_proc_modules",
+        "in_sys_module",
+        "in_vmallocinfo"
+      ]
+    },
+    "LogEventMetadata": {
+      "properties": {
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "level": {
+          "type": "string"
+        },
+        "module": {
+          "type": "string"
+        },
+        "scan_id": {
+          "type": "string"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "hostname": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "time",
+        "level",
+        "module",
+        "scan_id",
+        "hostname"
+      ]
+    },
+    "LogLine": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "log line"
+        },
+        "line_index": {
+          "type": "integer"
+        },
+        "line": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "line_index",
+        "line"
+      ]
+    },
+    "LoggedInUser": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "logged in user"
+        },
+        "user": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "other_domains": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "user"
+      ]
+    },
+    "LsaSession": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "LSA session"
+        },
+        "lsa_session": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        },
+        "auth_package": {
+          "type": "string"
+        },
+        "session_type": {
+          "type": "string"
+        },
+        "logon_time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "lsa_session",
+        "user",
+        "auth_package",
+        "session_type",
+        "logon_time",
+        "domain",
+        "server"
+      ]
+    },
+    "MatchString": {
+      "properties": {
+        "data": {
+          "$ref": "#/$defs/StringWithEncoding",
+          "description": "Match contains the bytes that were matched."
+        },
+        "context": {
+          "$ref": "#/$defs/StringWithEncoding",
+          "description": "Context contains the bytes surrounding the matched bytes.\nThis may be missing if no context is available."
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Offset contains the Match's offset within the Field\nwhere the data was matched."
+        },
+        "field": {
+          "type": "string",
+          "description": "Field points to the field within the object that was matched on."
+        }
+      },
+      "type": "object",
+      "required": [
+        "data"
+      ],
+      "description": "MatchString describes a sequence of bytes in an object that was matched on by a signature."
+    },
+    "MatchStrings": {
+      "items": {
+        "$ref": "#/$defs/MatchString"
+      },
+      "type": "array",
+      "description": "MatchStrings is a list of matching byte sequences that explains why a specific signature matched on an object."
+    },
+    "Message": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "THOR message"
+        },
+        "meta": {
+          "$ref": "#/$defs/LogEventMetadata"
+        },
+        "message": {
+          "type": "string",
+          "description": "Text is the message that was logged."
+        },
+        "fields": {
+          "oneOf": [
+            {
+              "type": "object",
+              "description": "Fields contains additional structured fields that were logged. These\ncontain details about the Text displayed."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "log_version": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "meta",
+        "message",
+        "fields",
+        "log_version"
+      ],
+      "description": "Message describes a THOR message printed during the scan."
+    },
+    "MftFileEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "MFT entry"
+        },
+        "path": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "dir": {
+          "type": "boolean"
+        },
+        "modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "accessed": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "changed": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "flags": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "path",
+        "size",
+        "dir",
+        "modified",
+        "created",
+        "accessed",
+        "changed",
+        "filename"
+      ]
+    },
+    "MsOfficeConnectionCacheEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "MS Office connection cache entry"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "entry",
+        "modified",
+        "key"
+      ]
+    },
+    "NetworkConnectingThread": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "network connecting thread"
+        },
+        "thread_id": {
+          "type": "integer"
+        },
+        "process": {
+          "$ref": "#/$defs/Process"
+        },
+        "callback_interval": {
+          "type": "integer"
+        },
+        "connections": {
+          "$ref": "#/$defs/NetworkConnections"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "thread_id",
+        "process",
+        "callback_interval",
+        "connections"
+      ]
+    },
+    "NetworkConnection": {
+      "properties": {
+        "protocol": {
+          "type": "string"
+        },
+        "server": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "protocol",
+        "server"
+      ]
+    },
+    "NetworkConnections": {
+      "items": {
+        "$ref": "#/$defs/NetworkConnection"
+      },
+      "type": "array"
+    },
+    "NetworkSession": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "network session"
+        },
+        "client": {
+          "type": "string"
+        },
+        "user_name": {
+          "type": "string"
+        },
+        "client_type": {
+          "type": "string"
+        },
+        "active": {
+          "type": "integer"
+        },
+        "idle": {
+          "type": "integer"
+        },
+        "num_opens": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "client",
+        "user_name",
+        "client_type",
+        "active",
+        "idle",
+        "num_opens"
+      ]
+    },
+    "NetworkShare": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "network share"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "permissions": {
+          "$ref": "#/$defs/AclEntries"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "name",
+        "path",
+        "permissions"
+      ]
+    },
+    "ObservedObject": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AmcacheEntry"
+        },
+        {
+          "$ref": "#/$defs/DnsCacheEntry"
+        },
+        {
+          "$ref": "#/$defs/DetectionAddEntry"
+        },
+        {
+          "$ref": "#/$defs/DoublePulsarHandshake"
+        },
+        {
+          "$ref": "#/$defs/EmsDetectionEntry"
+        },
+        {
+          "$ref": "#/$defs/EstimatedImpactEntry"
+        },
+        {
+          "$ref": "#/$defs/KnowledgeDBEntry"
+        },
+        {
+          "$ref": "#/$defs/LsaSession"
+        },
+        {
+          "$ref": "#/$defs/LinuxKernelModule"
+        },
+        {
+          "$ref": "#/$defs/MftFileEntry"
+        },
+        {
+          "$ref": "#/$defs/MsOfficeConnectionCacheEntry"
+        },
+        {
+          "$ref": "#/$defs/PSMacEntry"
+        },
+        {
+          "$ref": "#/$defs/SdnQueryEntry"
+        },
+        {
+          "$ref": "#/$defs/SRUMResourceUsageEntry"
+        },
+        {
+          "$ref": "#/$defs/TeamViewerPassword"
+        },
+        {
+          "$ref": "#/$defs/TomcatUser"
+        },
+        {
+          "$ref": "#/$defs/UsnEntry"
+        },
+        {
+          "$ref": "#/$defs/UnixUser"
+        },
+        {
+          "$ref": "#/$defs/UALEntry"
+        },
+        {
+          "$ref": "#/$defs/WmiElement"
+        },
+        {
+          "$ref": "#/$defs/WmiStartupCommand"
+        },
+        {
+          "$ref": "#/$defs/WindowsService"
+        },
+        {
+          "$ref": "#/$defs/WindowsUser"
+        },
+        {
+          "$ref": "#/$defs/AntiVirusExclude"
+        },
+        {
+          "$ref": "#/$defs/AntiVirusProduct"
+        },
+        {
+          "$ref": "#/$defs/AtJob"
+        },
+        {
+          "$ref": "#/$defs/AuditLogEntry"
+        },
+        {
+          "$ref": "#/$defs/AuthorizedKeysEntry"
+        },
+        {
+          "$ref": "#/$defs/AutorunEntry"
+        },
+        {
+          "$ref": "#/$defs/CronJob"
+        },
+        {
+          "$ref": "#/$defs/EBPFProgram"
+        },
+        {
+          "$ref": "#/$defs/EndOfLifeReport"
+        },
+        {
+          "$ref": "#/$defs/EnvironmentVariable"
+        },
+        {
+          "$ref": "#/$defs/WindowsEvent"
+        },
+        {
+          "$ref": "#/$defs/WindowsEventlogEntry"
+        },
+        {
+          "$ref": "#/$defs/File"
+        },
+        {
+          "$ref": "#/$defs/DeepDiveChunk"
+        },
+        {
+          "$ref": "#/$defs/FirewallRule"
+        },
+        {
+          "$ref": "#/$defs/GroupsXmlUser"
+        },
+        {
+          "$ref": "#/$defs/HostsFileEntry"
+        },
+        {
+          "$ref": "#/$defs/HotfixSummary"
+        },
+        {
+          "$ref": "#/$defs/InitdService"
+        },
+        {
+          "$ref": "#/$defs/JournaldEntry"
+        },
+        {
+          "$ref": "#/$defs/JumplistEntry"
+        },
+        {
+          "$ref": "#/$defs/LogLine"
+        },
+        {
+          "$ref": "#/$defs/LoggedInUser"
+        },
+        {
+          "$ref": "#/$defs/WindowsMutex"
+        },
+        {
+          "$ref": "#/$defs/WindowsPipe"
+        },
+        {
+          "$ref": "#/$defs/NetworkConnectingThread"
+        },
+        {
+          "$ref": "#/$defs/NetworkSession"
+        },
+        {
+          "$ref": "#/$defs/NetworkShare"
+        },
+        {
+          "$ref": "#/$defs/WindowsPipeList"
+        },
+        {
+          "$ref": "#/$defs/PrefetchInfo"
+        },
+        {
+          "$ref": "#/$defs/Process"
+        },
+        {
+          "$ref": "#/$defs/EventlogProcessStart"
+        },
+        {
+          "$ref": "#/$defs/QuarantineEvent"
+        },
+        {
+          "$ref": "#/$defs/RawFirewallRule"
+        },
+        {
+          "$ref": "#/$defs/RegisteredDebugger"
+        },
+        {
+          "$ref": "#/$defs/RegistryKey"
+        },
+        {
+          "$ref": "#/$defs/RegistryScheduledTask"
+        },
+        {
+          "$ref": "#/$defs/RegistryValue"
+        },
+        {
+          "$ref": "#/$defs/Rootkit"
+        },
+        {
+          "$ref": "#/$defs/ScheduledTask"
+        },
+        {
+          "$ref": "#/$defs/ShellbagEntry"
+        },
+        {
+          "$ref": "#/$defs/ShimCache"
+        },
+        {
+          "$ref": "#/$defs/ShimCacheEntry"
+        },
+        {
+          "$ref": "#/$defs/SdbEntry"
+        },
+        {
+          "$ref": "#/$defs/PluginStructuredData"
+        },
+        {
+          "$ref": "#/$defs/SystemdService"
+        },
+        {
+          "$ref": "#/$defs/ProfileFolder"
+        },
+        {
+          "$ref": "#/$defs/WebDownload"
+        },
+        {
+          "$ref": "#/$defs/WebPageVisit"
+        }
+      ]
+    },
+    "PSMacEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "PowerShell module analysis cache module entry"
+        },
+        "path": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "path",
+        "command"
+      ]
+    },
+    "PeInfo": {
+      "properties": {
+        "company": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "legal_copyright": {
+          "type": "string"
+        },
+        "product": {
+          "type": "string"
+        },
+        "original_name": {
+          "type": "string"
+        },
+        "internal_name": {
+          "type": "string"
+        },
+        "signed": {
+          "type": "boolean"
+        },
+        "signatures": {
+          "oneOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SignatureInfo"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "imphash": {
+          "type": "string"
+        },
+        "rich_header_hash": {
+          "type": "string"
+        },
+        "creation_timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "company",
+        "description",
+        "legal_copyright",
+        "product",
+        "original_name",
+        "internal_name",
+        "signed",
+        "signatures",
+        "imphash",
+        "rich_header_hash",
+        "creation_timestamp"
+      ]
+    },
+    "PeSieveReport": {
+      "properties": {
+        "suspicious_sections": {
+          "type": "integer"
+        },
+        "replaced": {
+          "type": "integer"
+        },
+        "hdr_mod": {
+          "type": "integer"
+        },
+        "unreachable_file": {
+          "type": "integer"
+        },
+        "patched": {
+          "type": "integer"
+        },
+        "iat_hooked": {
+          "type": "integer"
+        },
+        "implanted": {
+          "type": "integer"
+        },
+        "other": {
+          "type": "integer"
+        },
+        "skipped": {
+          "type": "integer"
+        },
+        "errors": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "suspicious_sections",
+        "replaced",
+        "hdr_mod",
+        "unreachable_file",
+        "patched",
+        "iat_hooked",
+        "implanted",
+        "other",
+        "skipped",
+        "errors"
+      ]
+    },
+    "PermissionMask": {
+      "properties": {
+        "user": {
+          "$ref": "#/$defs/RwxPermissions"
+        },
+        "group": {
+          "$ref": "#/$defs/RwxPermissions"
+        },
+        "world": {
+          "$ref": "#/$defs/RwxPermissions"
+        }
+      },
+      "type": "object",
+      "required": [
+        "user",
+        "group",
+        "world"
+      ]
+    },
+    "Permissions": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/UnixPermissions"
+        },
+        {
+          "$ref": "#/$defs/WindowsPermissions"
+        }
+      ]
+    },
+    "PluginStructuredData": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "structured data from plugin"
+        },
+        "plugin": {
+          "type": "string",
+          "description": "The plugin that passed the data to THOR"
+        },
+        "data": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "The data that was passed to THOR by the plugin"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "plugin",
+        "data"
+      ],
+      "description": "PluginStructuredData contains data that was passed to THOR by a plugin in order to be scanned."
+    },
+    "PrefetchInfo": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "prefetch info"
+        },
+        "executable": {
+          "$ref": "#/$defs/File"
+        },
+        "execution_times": {
+          "$ref": "#/$defs/ExecutionTimes"
+        },
+        "execution_count": {
+          "type": "integer"
+        },
+        "accessed_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "executable",
+        "execution_times",
+        "execution_count",
+        "accessed_files"
+      ],
+      "description": "PrefetchInfo contains information about a Windows Prefetch file."
+    },
+    "Process": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "process"
+        },
+        "pid": {
+          "type": "integer"
+        },
+        "dead": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/$defs/File"
+        },
+        "parent_info": {
+          "properties": {
+            "pid": {
+              "type": "integer"
+            },
+            "exe": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string"
+            }
+          },
+          "type": "object",
+          "required": [
+            "pid",
+            "exe",
+            "command"
+          ]
+        },
+        "tree": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "session": {
+          "type": "string"
+        },
+        "listen_ports": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ProcessListenPorts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connections": {
+          "oneOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ProcessConnection"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connection_count": {
+          "type": "integer"
+        },
+        "handles": {
+          "items": {
+            "$ref": "#/$defs/ProcessHandle"
+          },
+          "type": "array"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/Thread"
+          },
+          "type": "array"
+        },
+        "sections": {
+          "$ref": "#/$defs/Sections"
+        },
+        "beacon_config": {
+          "$ref": "#/$defs/BeaconConfig",
+          "description": "BeaconConfig contains information about a Cobalt Strike Beacon if the process contains one."
+        },
+        "pe_sieve": {
+          "$ref": "#/$defs/PeSieveReport",
+          "description": "PeSieveReport contains information from PE-Sieve about the process, if any exists."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "pid",
+        "name",
+        "command",
+        "owner",
+        "image",
+        "tree",
+        "created",
+        "session",
+        "listen_ports",
+        "connections",
+        "connection_count",
+        "handles",
+        "threads"
+      ]
+    },
+    "ProcessConnection": {
+      "properties": {
+        "fd": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "description": "Status is the connection status, e.g. ESTABLISHED, LISTEN, etc."
+        },
+        "ip": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "remote_ip": {
+          "type": "string"
+        },
+        "remote_port": {
+          "type": "integer"
+        },
+        "protocol": {
+          "type": "string",
+          "description": "Protocol is the layer 4 protocol used for the connection, e.g. TCP, UDP, etc."
+        }
+      },
+      "type": "object",
+      "required": [
+        "fd",
+        "status",
+        "ip",
+        "port"
+      ]
+    },
+    "ProcessHandle": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "handle": {
+          "type": "integer"
+        },
+        "handle_type": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "name",
+        "handle"
+      ]
+    },
+    "ProcessListenPorts": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "ProfileFolder": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "user profile"
+        },
+        "user": {
+          "type": "string"
+        },
+        "modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "user",
+        "modified"
+      ]
+    },
+    "QuarantineEvent": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "quarantine event"
+        },
+        "id": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "name": {
+          "type": "string"
+        },
+        "event_type": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "timestamp",
+        "name",
+        "event_type",
+        "url"
+      ]
+    },
+    "RawFirewallRule": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "raw firewall rule"
+        },
+        "rule": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "rule"
+      ]
+    },
+    "Reason": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "reason"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "signature": {
+          "$ref": "#/$defs/Signature"
+        },
+        "matched": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/MatchStrings",
+              "description": "StringMatches contains the matches that explain why this signature matched."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "summary",
+        "signature",
+        "matched"
+      ],
+      "description": "Reason describes a match of a single Signature on a ObservedObject."
+    },
+    "RecycleBinIndexFile": {
+      "properties": {
+        "version": {
+          "type": "integer"
+        },
+        "original_file_name": {
+          "type": "string"
+        },
+        "deletion_time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "original_file_size": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "version",
+        "original_file_name",
+        "deletion_time",
+        "original_file_size"
+      ]
+    },
+    "RegisteredDebugger": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "registered debugger"
+        },
+        "executable": {
+          "type": "string"
+        },
+        "debugger": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "executable",
+        "debugger"
+      ]
+    },
+    "RegistryKey": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "registry key"
+        },
+        "key": {
+          "type": "string"
+        },
+        "modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "values": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "key",
+        "modified",
+        "values"
+      ]
+    },
+    "RegistryScheduledTask": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "registry scheduled task"
+        },
+        "guid": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "created": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_run": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_stopped": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "status": {
+          "type": "string"
+        },
+        "last_result": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "guid",
+        "path",
+        "version",
+        "created",
+        "last_run",
+        "last_stopped",
+        "status",
+        "last_result"
+      ]
+    },
+    "RegistryValue": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "registry value"
+        },
+        "key": {
+          "type": "string"
+        },
+        "modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "value": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "key",
+        "modified",
+        "value",
+        "size"
+      ]
+    },
+    "Rootkit": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "rootkit"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type"
+      ]
+    },
+    "RwxPermissions": {
+      "properties": {
+        "readable": {
+          "type": "boolean"
+        },
+        "writable": {
+          "type": "boolean"
+        },
+        "executable": {
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": [
+        "readable",
+        "writable",
+        "executable"
+      ]
+    },
+    "SRUMResourceUsageEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "SRUM Resource Usage Entry"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "TimeStamp is when the resource usage measurement was recorded by SRUM.\nThis represents the end time of the measurement period (typically hourly)."
+        },
+        "app_info": {
+          "type": "string",
+          "description": "AppInfo contains the application path or executable name extracted from the\nSruDbIdMapTable.IdBlob field. This identifies which application the resource\nusage data belongs to (e.g., \"C:\\Windows\\System32\\notepad.exe\")."
+        },
+        "user_sid": {
+          "type": "string",
+          "description": "UserSID is the Windows Security Identifier string parsed from the binary SID\nstored in SruDbIdMapTable.IdBlob. This identifies which user account was\nrunning the application (e.g., \"S-1-5-21-...\")."
+        },
+        "user_name": {
+          "type": "string",
+          "description": "UserName is the human-readable username resolved from the UserSID.\nMay be empty if the SID cannot be resolved to a username."
+        },
+        "face_time": {
+          "type": "integer",
+          "description": "FaceTime is the total duration that the application was visible\nto the user (in the foreground) during the measurement period. This indicates\nactual user interaction time with the application."
+        },
+        "foreground_bytes_read": {
+          "type": "integer",
+          "description": "ForegroundBytesRead is the total number of bytes read from disk/storage\nwhile the application was in the foreground during the measurement period."
+        },
+        "foreground_bytes_written": {
+          "type": "integer",
+          "description": "ForegroundBytesWritten is the total number of bytes written to disk/storage\nwhile the application was in the foreground during the measurement period."
+        },
+        "foreground_num_read_operations": {
+          "type": "integer",
+          "description": "ForegroundNumReadOperations is the count of discrete read I/O operations\nperformed while the application was in the foreground. This differs from\nbytes read as it counts individual operations regardless of size."
+        },
+        "foreground_num_write_operations": {
+          "type": "integer",
+          "description": "ForegroundNumWriteOperations is the count of discrete write I/O operations\nperformed while the application was in the foreground. This differs from\nbytes written as it counts individual operations regardless of size."
+        },
+        "background_bytes_read": {
+          "type": "integer",
+          "description": "BackgroundBytesRead is the total number of bytes read from disk/storage\nwhile the application was running in the background during the measurement period."
+        },
+        "background_bytes_written": {
+          "type": "integer",
+          "description": "BackgroundBytesWritten is the total number of bytes written to disk/storage\nwhile the application was running in the background during the measurement period."
+        },
+        "background_num_read_operations": {
+          "type": "integer",
+          "description": "BackgroundNumReadOperations is the count of discrete read I/O operations\nperformed while the application was running in the background. This differs\nfrom bytes read as it counts individual operations regardless of size."
+        },
+        "background_num_write_operations": {
+          "type": "integer",
+          "description": "BackgroundNumWriteOperations is the count of discrete write I/O operations\nperformed while the application was running in the background. This differs\nfrom bytes written as it counts individual operations regardless of size."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "timestamp",
+        "app_info",
+        "user_sid",
+        "face_time",
+        "foreground_bytes_read",
+        "foreground_bytes_written",
+        "foreground_num_read_operations",
+        "foreground_num_write_operations",
+        "background_bytes_read",
+        "background_bytes_written",
+        "background_num_read_operations",
+        "background_num_write_operations"
+      ],
+      "description": "SRUMResourceUsageEntry holds information about a single entry of a System Resource Usage Monitor (SRUM) database."
+    },
+    "ScheduledTask": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "scheduled task"
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the scheduled task."
+        },
+        "path": {
+          "type": "string",
+          "description": "Path (within C:\\Windows\\System32\\tasks) of this scheduled task."
+        },
+        "commands": {
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskCommand"
+          },
+          "type": "array",
+          "description": "Commands executed when this scheduled task activates. Commands each include both image and arguments."
+        },
+        "com_handlers": {
+          "$ref": "#/$defs/StringList",
+          "description": "COM Handlers (as GUIDs) invoked when this scheduled task activates."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the scheduled task is active."
+        },
+        "triggers": {
+          "$ref": "#/$defs/StringList",
+          "description": "The trigger types when the task should be executed.\nOptions:\n- Time (at a fixed time)\n- Calendar (regularly based on calendar)\n- Boot\n- Logon\n- Event (when specific events occur in the Windows Eventlog)\n- Registration (only when the task was initially created)\n- SessionStateChange (configurable on e.g. remote connection, session unlock, ...)"
+        },
+        "user": {
+          "type": "string",
+          "description": "The user (or SID) as which the scheduled task will run."
+        },
+        "logon_type": {
+          "type": "string",
+          "description": "Logon type, options: S4U, Password, InteractiveToken"
+        },
+        "run_level": {
+          "type": "string",
+          "description": "Run level, options: LeastPrivilege or HighestAvailable"
+        },
+        "privileges": {
+          "$ref": "#/$defs/StringList",
+          "description": "Privileges wanted by this scheduled task."
+        },
+        "last_run": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "next_run": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "name",
+        "path",
+        "commands",
+        "enabled",
+        "user",
+        "logon_type",
+        "run_level",
+        "last_run",
+        "next_run"
+      ],
+      "description": "ScheduledTask describes a Windows Scheduled Task."
+    },
+    "ScheduledTaskCommand": {
+      "properties": {
+        "image": {
+          "$ref": "#/$defs/File"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "image",
+        "command"
+      ]
+    },
+    "SdbEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "shim database entry"
+        },
+        "entry": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "entry"
+      ]
+    },
+    "SdnQueryEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "SDN query MPLog entry"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "file": {
+          "type": "string"
+        },
+        "sha1": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "time",
+        "file",
+        "sha1",
+        "sha256"
+      ],
+      "description": "SdnQueryEntry represents an event in the Microsoft Protection Log that lists a query to the Smart Data Network."
+    },
+    "Section": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Name of the section. For sections from loaded libraries, this is the library's file path.\nFor other memory ranges, this is OS specific and may be empty."
+        },
+        "address": {
+          "type": "integer",
+          "description": "Address is the start address of the section in the process's virtual memory."
+        },
+        "size": {
+          "type": "integer",
+          "description": "Size is the size of the section in bytes."
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Offset is the offset within the mapped file or library, if this section\ncorresponds to a file section. If this section does not correspond to a file,\nthis is empty."
+        },
+        "sparse_data": {
+          "$ref": "#/$defs/SparseData",
+          "description": "SparseData contains a sparse representation of the section's data.\nOnly the interesting parts of the section are included, typically those that have been matched."
+        },
+        "permissions": {
+          "$ref": "#/$defs/RwxPermissions",
+          "description": "Permissions of the section."
+        }
+      },
+      "type": "object",
+      "required": [
+        "name",
+        "address",
+        "size",
+        "permissions"
+      ],
+      "description": "Section describes a memory range in a process's virtual memory."
+    },
+    "Sections": {
+      "items": {
+        "$ref": "#/$defs/Section"
+      },
+      "type": "array"
+    },
+    "ShellbagEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "shellbag entry"
+        },
+        "path": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "date_access": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "path",
+        "name",
+        "date_access"
+      ]
+    },
+    "ShimCache": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "shim cache"
+        },
+        "entries": {
+          "type": "integer"
+        },
+        "last_known_entries": {
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "entries",
+        "last_known_entries"
+      ]
+    },
+    "ShimCacheEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "shim cache entry"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "exec_flag": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "timestamp",
+        "exec_flag",
+        "path"
+      ]
+    },
+    "Signature": {
+      "properties": {
+        "score": {
+          "type": "integer",
+          "description": "Score is a metric that combines severity and certainty for this signature.\n\nIt is related to the Assessment.Score, which is derived from the scores of all\nsignatures that matched; however, signature scores are not limited to the\n0 to 100 interval of assessment scores, but may also be negative to indicate\na likely false positive (which results in a score reduction on any related\nassessment)."
+        },
+        "reference": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList",
+              "description": "Ref contains references (usually as links) for further information about\nthe threat that is detected by this signature."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "type": "string",
+          "description": "Type indicates whether a signature was part of THOR's built in signature set\nor whether it was a custom signature provided by the user."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Class is the sort of signature that this is (YARA Rule, Filename IOC, ...)"
+        },
+        "date": {
+          "type": "string",
+          "description": "Date is the date on which the signature was last modified."
+        },
+        "tags": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList",
+              "description": "Tags are short strings that help with grouping signatures.\n\nE.g. APT related signatures may be tagged \"APT\", or malware related signatures may be tagged \"MAL\"."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rule_name": {
+          "type": "string",
+          "description": "Rulename is the name of the signature (e.g. a YARA rule name)."
+        },
+        "description": {
+          "type": "string",
+          "description": "LongDescription contains the description that the signature has about itself\n(e.g. \"detects a webshell related to ...\")"
+        },
+        "author": {
+          "type": "string",
+          "description": "Author is the name of the person who wrote the signature."
+        },
+        "id": {
+          "type": "string",
+          "description": "RuleId is a unique ID that identifies this signature.\n\nNot all classes of signatures may provide this field."
+        },
+        "false_positives": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList",
+              "description": "FalsePositives describes cases where this signature is known to produce matches\neven on benign data."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object",
+      "required": [
+        "score",
+        "reference",
+        "origin",
+        "kind"
+      ],
+      "description": "Signature describes metadata about a signature that THOR uses to detect suspicious objects."
+    },
+    "SignatureInfo": {
+      "properties": {
+        "certificate_name": {
+          "type": "string"
+        },
+        "signature_valid": {
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": [
+        "certificate_name",
+        "signature_valid"
+      ]
+    },
+    "SparseData": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "sparse data"
+        },
+        "elements": {
+          "oneOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SparseDataElement"
+              },
+              "type": "array",
+              "description": "Elements is a list of sparse data elements that contain the actual data.\nEach element has an offset within the block and the data that is present at that offset.\nElements are ordered by their offset, and are guaranteed to be non-overlapping."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "length": {
+          "type": "integer",
+          "description": "Length is the length of the block where the sparse elements reside in.\nIn other words, all Elements are within an address range of [0, Length)."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "elements",
+        "length"
+      ],
+      "description": "SparseData is a log object that represents a sparse data structure."
+    },
+    "SparseDataElement": {
+      "properties": {
+        "offset": {
+          "type": "integer"
+        },
+        "data": {
+          "$ref": "#/$defs/StringWithEncoding"
+        }
+      },
+      "type": "object",
+      "required": [
+        "offset",
+        "data"
+      ]
+    },
+    "StringList": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "description": "StringList is a list of strings with a comma-separated string representation."
+    },
+    "StringWithEncoding": {
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "data",
+        "encoding"
+      ]
+    },
+    "SystemdService": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "systemd service"
+        },
+        "command": {
+          "type": "string"
+        },
+        "run_as_user": {
+          "type": "string"
+        },
+        "run_as_group": {
+          "type": "string"
+        },
+        "unit": {
+          "$ref": "#/$defs/File"
+        },
+        "image": {
+          "$ref": "#/$defs/File"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "command",
+        "run_as_user",
+        "run_as_group",
+        "unit",
+        "image"
+      ]
+    },
+    "TeamViewerPassword": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "TeamViewer password"
+        },
+        "password": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "password",
+        "name"
+      ]
+    },
+    "Thread": {
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "stack": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object",
+      "required": [
+        "id",
+        "stack"
+      ]
+    },
+    "TomcatUser": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "Tomcat user"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "user"
+      ]
+    },
+    "UALEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "User Access Log Entry"
+        },
+        "authenticated_user_name": {
+          "type": "string",
+          "description": "AuthenticatedUserName is the user name on the client that accompanies the UAL\nentries from installed roles and products, if applicable."
+        },
+        "address": {
+          "type": "string",
+          "description": "Address is the IP address of a client device that is used to access a role or\nservice."
+        },
+        "total_accesses": {
+          "type": "integer",
+          "description": "TotalAccesses is the number of times a particular user accessed a role or service."
+        },
+        "role_guid": {
+          "$ref": "#/$defs/UUID",
+          "description": "RoleGuid is the UAL assigned or registered GUID that represents the server role or\ninstalled product."
+        },
+        "role_name": {
+          "type": "string",
+          "description": "RoleName is the name of the role, component, or subproduct that is providing UAL\ndata."
+        },
+        "product_name": {
+          "type": "string",
+          "description": "ProductName is the name of the software parent product, such as Windows, that is\nproviding UAL data. The value can be a GUID or a human-readable string."
+        },
+        "tenant_id": {
+          "$ref": "#/$defs/UUID",
+          "description": "TenantId is a unique GUID for a tenant client of an installed role or product that\naccompanies the UAL data, if applicable."
+        },
+        "insert_date": {
+          "type": "string",
+          "format": "date-time",
+          "description": "InsertDate is the date and time when an IP address was first used to access a role\nor service."
+        },
+        "last_access": {
+          "type": "string",
+          "format": "date-time",
+          "description": "LastAccess is the date and time when an IP address was last used to access a role\nor service."
+        },
+        "client_name": {
+          "type": "string",
+          "description": "ClientName. Usually unset."
+        },
+        "accesses_by_day": {
+          "patternProperties": {
+            "^[0-9]+$": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "AccessesByDay is a map of the number of accesses per day of the year."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "authenticated_user_name",
+        "address",
+        "total_accesses",
+        "role_guid",
+        "tenant_id",
+        "insert_date",
+        "last_access",
+        "accesses_by_day"
+      ],
+      "description": "UALEntry holds information about a single entry of a User Access Log (UAL) database."
+    },
+    "UUID": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array",
+      "maxItems": 16,
+      "minItems": 16
+    },
+    "UnixPermissions": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "Unix permissions"
+        },
+        "owner": {
+          "type": "string",
+          "description": "FIXME: Could explicitly include name / UID"
+        },
+        "group": {
+          "type": "string",
+          "description": "FIXME: Could explicitly include name / GID"
+        },
+        "mask": {
+          "$ref": "#/$defs/PermissionMask"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "owner",
+        "group",
+        "mask"
+      ]
+    },
+    "UnixUser": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "Unix user"
+        },
+        "name": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        },
+        "gid": {
+          "type": "string"
+        },
+        "full_name": {
+          "type": "string"
+        },
+        "home": {
+          "type": "string"
+        },
+        "shell": {
+          "type": "string"
+        },
+        "crontab": {
+          "type": "string"
+        },
+        "access_files": {
+          "oneOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "name",
+        "uid",
+        "gid",
+        "full_name",
+        "home",
+        "shell",
+        "crontab",
+        "access_files"
+      ]
+    },
+    "UsnEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "USN entry"
+        },
+        "event_time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "filename": {
+          "type": "string"
+        },
+        "reasons": {
+          "$ref": "#/$defs/StringList"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "event_time",
+        "filename",
+        "reasons"
+      ]
+    },
+    "VirusTotalHistory": {
+      "properties": {
+        "names": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tags": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StringList"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "submissions": {
+          "type": "integer"
+        },
+        "first_submission": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_submission": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "VirusTotalInformation": {
+      "properties": {
+        "result": {
+          "type": "string"
+        },
+        "positive_verdicts": {
+          "type": "integer"
+        },
+        "total_verdicts": {
+          "type": "integer"
+        },
+        "history": {
+          "$ref": "#/$defs/VirusTotalHistory"
+        }
+      },
+      "type": "object",
+      "required": [
+        "result",
+        "positive_verdicts",
+        "total_verdicts"
+      ]
+    },
+    "WERCrashReport": {
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "event_name": {
+          "type": "string",
+          "description": "Event name as used in the file name of the WER report (which seems to be deduced from Sig[0].Value), e.g., \"evilservice.exe\", \"Update;\", \"10.0.19041.1371_\", etc."
+        },
+        "event_type": {
+          "type": "string",
+          "description": "Event type, e.g., \"WindowsWcpOtherFailure3\", \"StoreAgentScanForUpdatesFailure0\", etc."
+        },
+        "date": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "app_path": {
+          "type": "string"
+        },
+        "app_name": {
+          "type": "string"
+        },
+        "exe": {
+          "type": "string",
+          "description": "Name of executable from field OriginalFilename"
+        },
+        "error": {
+          "type": "string",
+          "description": "Specific error details from UI block: \"UI[2] / UI[8]\" or \"UI[8]\" if present."
+        },
+        "fault_in_module": {
+          "type": "string",
+          "description": "Fault module name from Sig block if present."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "event_name",
+        "event_type",
+        "date",
+        "app_path",
+        "app_name"
+      ],
+      "description": "WERCrashReport represents a crash report generated by Windows Error Reporting (WER)."
+    },
+    "WebDownload": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "web download"
+        },
+        "url": {
+          "type": "string",
+          "description": "URL is the URL of the downloaded file."
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Time is the time when the download was started."
+        },
+        "file": {
+          "$ref": "#/$defs/File",
+          "description": "File contains the information about the downloaded file."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "url",
+        "time",
+        "file"
+      ],
+      "description": "WebDownload is a log object that represents a web download."
+    },
+    "WebPageVisit": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "web page visit"
+        },
+        "url": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "title": {
+          "type": "string",
+          "description": "Title is the title of the visited page."
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "url",
+        "time",
+        "title"
+      ],
+      "description": "WebPageVisit is a log object that represents a web page visit."
+    },
+    "WindowsEvent": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "event"
+        },
+        "event": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "event"
+      ]
+    },
+    "WindowsEventlogEntry": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "eventlog entry"
+        },
+        "event_id": {
+          "type": "integer"
+        },
+        "level": {
+          "type": "integer"
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "computer": {
+          "type": "string"
+        },
+        "entry": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "event_id",
+        "level",
+        "time",
+        "entry"
+      ]
+    },
+    "WindowsMutex": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "mutex"
+        },
+        "mutex": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "mutex"
+      ]
+    },
+    "WindowsPermissions": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "Windows permissions"
+        },
+        "owner": {
+          "type": "string",
+          "description": "FIXME: Could include information like the original SID"
+        },
+        "acl": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AclEntries"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "owner",
+        "acl"
+      ]
+    },
+    "WindowsPipe": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "named pipe"
+        },
+        "pipe": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "pipe"
+      ]
+    },
+    "WindowsPipeList": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "pipe list"
+        },
+        "pipes": {
+          "$ref": "#/$defs/StringList"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "pipes"
+      ]
+    },
+    "WindowsService": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "Windows service"
+        },
+        "key": {
+          "type": "string"
+        },
+        "key_name": {
+          "type": "string"
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "modified": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "start_type": {
+          "type": "string"
+        },
+        "service_type": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "failure_command": {
+          "type": "string"
+        },
+        "image": {
+          "$ref": "#/$defs/File"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "key",
+        "key_name",
+        "service_name",
+        "modified",
+        "start_type",
+        "service_type",
+        "user",
+        "description",
+        "command",
+        "failure_command",
+        "image"
+      ]
+    },
+    "WindowsUser": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "Windows user"
+        },
+        "user": {
+          "type": "string"
+        },
+        "full_name": {
+          "type": "string"
+        },
+        "is_admin": {
+          "type": "boolean"
+        },
+        "last_logon": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "bad_password_count": {
+          "type": "integer"
+        },
+        "num_logons": {
+          "type": "integer"
+        },
+        "pass_age": {
+          "type": "integer"
+        },
+        "no_expire": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "comment": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "user",
+        "full_name",
+        "is_admin",
+        "last_logon",
+        "bad_password_count",
+        "num_logons",
+        "pass_age",
+        "no_expire",
+        "active",
+        "locked",
+        "comment"
+      ]
+    },
+    "WmiElement": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "WMI element"
+        },
+        "key": {
+          "type": "string"
+        },
+        "filter_type": {
+          "type": "string"
+        },
+        "event_filter_name": {
+          "type": "string"
+        },
+        "event_consumer_name": {
+          "type": "string"
+        },
+        "event_filter": {
+          "type": "string"
+        },
+        "event_consumer": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "key",
+        "filter_type",
+        "event_filter_name",
+        "event_consumer_name",
+        "event_filter",
+        "event_consumer"
+      ]
+    },
+    "WmiStartupCommand": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "WMI startup command"
+        },
+        "location": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "type",
+        "location",
+        "caption",
+        "command"
+      ]
+    },
+    "firstBytesJson": {
+      "properties": {
+        "hex": {
+          "type": "string"
+        },
+        "ascii": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "hex",
+        "ascii"
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Assessment"
+    },
+    {
+      "$ref": "#/$defs/Message"
+    }
+  ],
+  "title": "ThorEvent"
+}

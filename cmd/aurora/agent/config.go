@@ -16,6 +16,7 @@ type yamlConfig struct {
 	LogFile              *string  `yaml:"logfile"`
 	LogFileFormat        *string  `yaml:"logfile-format"`
 	JSONOutput           *bool    `yaml:"json"`
+	JSONFormat           *string  `yaml:"json-format"`
 	LowPrio              *bool    `yaml:"low-prio"`
 	ProcessExclude       *string  `yaml:"process-exclude"`
 	NoStdout             *bool    `yaml:"no-stdout"`
@@ -81,6 +82,9 @@ func ApplyConfigFile(path string, params *Parameters) error {
 	}
 	if cfg.JSONOutput != nil {
 		params.JSONOutput = *cfg.JSONOutput
+	}
+	if cfg.JSONFormat != nil {
+		params.JSONFormat = strings.TrimSpace(*cfg.JSONFormat)
 	}
 	if cfg.LowPrio != nil {
 		params.LowPrio = *cfg.LowPrio

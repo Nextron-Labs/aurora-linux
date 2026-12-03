@@ -88,16 +88,17 @@ Apply these in order, from safest to most aggressive:
 - Increase threshold: `--min-level medium`
 - Tighten duplicate suppression: lower `--throttle-rate`, tune `--throttle-burst`
 
-2. Identify the noisiest rules and processes from logs (JSON output):
+2. Identify the noisiest rules and processes from logs (JSON output, THOR v3 format):
 ```bash
 sudo tail -n 5000 /var/log/aurora-linux/aurora.log \
-  | jq -r 'select(.message == "Sigma match") | .sigma_title' \
+  | jq -r 'select(.type == "THOR assessment" and .meta.module == "Sigma") | .reasons[0].signature.rule_name' \
   | sort | uniq -c | sort -nr | head -20
 sudo tail -n 5000 /var/log/aurora-linux/aurora.log \
-  | jq -r 'select(.message == "Sigma match") | (.Image // .exe // empty)' \
+  | jq -r 'select(.type == "THOR assessment" and .meta.module == "Sigma") | (.subject.image.path // .subject.entry.exe // .ancestors[0].object.image.path // empty)' \
   | sort | uniq -c | sort -nr | head -30
 ```
-Sysmon-style events carry `Image`; auditd-compatible records carry `exe`.
+The executable is `subject.image.path` for process and network events, `subject.entry.exe` for auditd-compatible records, and the creating process in `ancestors` for file events.
+If the output uses the earlier layout (`--json-format aurora`), select with `.message == "Sigma match"` and read `.sigma_title` and `.Image // .exe`.
 
 3. Use `--process-exclude` only if still needed.
 - It is a case-insensitive substring match across `Image`, `CommandLine`, `ParentImage`, and `ParentCommandLine`, and takes a single value.

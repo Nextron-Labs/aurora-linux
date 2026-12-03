@@ -27,12 +27,14 @@ import (
 	auditprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/audit"
 	ebpfprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/ebpf"
 	syslogprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/syslog"
+	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
 	log "github.com/sirupsen/logrus"
 )
 
 // Agent orchestrates the lifecycle of the Aurora Linux detection agent.
 type Agent struct {
 	params         Parameters
+	thorFormatter  *thorv3.Formatter
 	listener       *ebpfprovider.Listener
 	auditProvider  *auditprovider.AuditProvider
 	syslogProvider *syslogprovider.Provider
@@ -559,6 +561,27 @@ func (a *Agent) reportStats(stop <-chan struct{}, done chan<- struct{}) {
 	}
 }
 
+// jsonFormatter returns the JSON formatter chosen by --json-format: THOR v3
+// unless "aurora" is asked for. The THOR formatter is created once, so that
+// every output carries the same scan_id.
+func (a *Agent) jsonFormatter() log.Formatter {
+	if strings.EqualFold(strings.TrimSpace(a.params.JSONFormat), jsonFormatAurora) {
+		return &logging.JSONFormatter{}
+	}
+	if a.thorFormatter == nil {
+		a.thorFormatter = thorv3.NewFormatter()
+	}
+	return a.thorFormatter
+}
+
+// formatterFor returns the formatter for an output's format (syslog or json).
+func (a *Agent) formatterFor(format string) log.Formatter {
+	if format == outputFormatJSON {
+		return a.jsonFormatter()
+	}
+	return formatterForOutputFormat(format)
+}
+
 // configureLogging sets up the log formatter and output.
 func (a *Agent) configureLogging() (*log.Logger, error) {
 	rollback := true
@@ -569,7 +592,7 @@ func (a *Agent) configureLogging() (*log.Logger, error) {
 	}()
 
 	if a.params.JSONOutput {
-		log.SetFormatter(&logging.JSONFormatter{})
+		log.SetFormatter(a.jsonFormatter())
 	} else {
 		log.SetFormatter(&logging.TextFormatter{})
 	}
@@ -585,7 +608,7 @@ func (a *Agent) configureLogging() (*log.Logger, error) {
 	matchLogger.SetLevel(log.GetLevel())
 	matchLogger.SetOutput(os.Stdout)
 	if a.params.JSONOutput {
-		matchLogger.SetFormatter(&logging.JSONFormatter{})
+		matchLogger.SetFormatter(a.jsonFormatter())
 	} else {
 		matchLogger.SetFormatter(&logging.TextFormatter{})
 	}
@@ -612,7 +635,7 @@ func (a *Agent) configureLogging() (*log.Logger, error) {
 		}
 		a.logFile = f
 		matchLogger.AddHook(&formattedOutputHook{
-			formatter: formatterForOutputFormat(format),
+			formatter: a.formatterFor(format),
 			writer:    f,
 		})
 	}
@@ -648,7 +671,7 @@ func (a *Agent) addNetworkSink(matchLogger *log.Logger, network, target, formatF
 	a.closers = append(a.closers, s.Close)
 	a.netSinks = append(a.netSinks, s)
 	matchLogger.AddHook(&formattedOutputHook{
-		formatter: formatterForOutputFormat(format),
+		formatter: a.formatterFor(format),
 		writer:    s,
 	})
 	return nil

@@ -1,0 +1,78 @@
+// Package thorv3 renders Aurora alerts and log messages in the THOR JSON log
+// format, version 3.0.0 (github.com/NextronSystems/jsonlog), so that Nextron
+// products share one output format.
+//
+// Consumers attach a Payload to a log entry under PayloadField. The Formatter
+// turns an entry with a payload into a "THOR assessment" and any other entry
+// into a "THOR message".
+package thorv3
+
+import (
+	"time"
+
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
+)
+
+// PayloadField is the logrus field that carries a *Payload. The other
+// formatters of Aurora leave it out.
+const PayloadField = logging.ThorPayloadField
+
+// Signature classes (jsonlog's Sigclass values).
+const (
+	ClassSigmaRule   = "Sigma Rule"
+	ClassFilenameIOC = "Filename IOC"
+	ClassC2IOC       = "Domain IOC"
+)
+
+// Payload is everything the Formatter needs to build one assessment.
+type Payload struct {
+	// Module is the meta.module of the event ("Sigma", "IOC").
+	Module string
+	// Message is the assessment text.
+	Message string
+	// EventTime is when the event happened (the subject's creation or load
+	// time). The zero time means the time the alert was logged.
+	EventTime time.Time
+	// EventID is Aurora's event ID (1 process, 3 network, 11 file, 100 bpf,
+	// 200 auditd-style record, 300 syslog line); it selects the subject type.
+	EventID uint16
+	// Fields are the event's fields, already redacted for logging.
+	Fields map[string]string
+	// Score is the assessment score (0-100).
+	Score int
+	// Reasons explain the score. At most MaxReasons are rendered.
+	Reasons []Reason
+}
+
+// Reason is one signature that matched, for example one detection item of a
+// Sigma rule.
+type Reason struct {
+	Summary   string
+	Signature Signature
+	Matches   []Match
+}
+
+// Signature describes the rule or indicator behind a Reason.
+type Signature struct {
+	Score          int
+	Class          string
+	Refs           []string
+	Date           string
+	Tags           []string
+	Rulename       string
+	Description    string
+	Author         string
+	ID             string
+	FalsePositives []string
+}
+
+// Match is one event field value that satisfied a signature.
+type Match struct {
+	// Field is the event field (for example "CommandLine").
+	Field string
+	// Pattern is what the signature looked for in it, when that is a plain
+	// token ("-d", "/base64"); empty or a regular expression otherwise.
+	Pattern string
+	// Value is the event's value for Field, already redacted for logging.
+	Value string
+}
