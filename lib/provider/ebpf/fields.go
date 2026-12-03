@@ -28,6 +28,7 @@ var auditStyleFields = map[string]bool{
 	"item": true, "name": true, "nametype": true,
 	"unit": true, "res": true, "acct": true,
 	"daddr": true, "dport": true, "saddr": true,
+	"lport": true, "fstype": true,
 }
 
 var auditArgField = regexp.MustCompile(`^a[0-9]+$`)
