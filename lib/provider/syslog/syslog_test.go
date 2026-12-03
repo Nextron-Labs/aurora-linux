@@ -251,6 +251,8 @@ func TestSelfAlertLinesAreSkipped(t *testing.T) {
 	p.handleLine(`Nov  9 08:00:00 h other[2]: Aurora tamper alert: x alert_type=tamper tamper_kind=signal`, "t", cb)
 	p.handleLine(`<14>1 2026-11-09T08:00:00Z h aurora - - - Sigma match sigma_rule=abc sigma_title="x"`, "t", cb)
 	p.handleLine(`Nov  9 08:00:00 h aurora[5]: 2026-11-09T08:00:00Z WARNING IOC match ioc_type=filename value=x`, "t", cb)
+	p.handleLine(`Nov  9 08:00:00 h aurora[5]: 2026-11-09T08:00:00Z MEDIUM Sigma match sigma_rule=abc sigma_title="x"`, "t", cb)
+	p.handleLine(`Nov  9 08:00:00 h aurora[5]: 2026-11-09T08:00:00Z INFORMATIONAL IOC match ioc_type=filename value=x`, "t", cb)
 	p.handleLine(`Nov  9 08:00:00 h sudo[3]: pam_unix(sudo:auth): authentication failure`, "t", cb)
 	if len(got) != 1 {
 		t.Fatalf("got %d events, want only the sudo line", len(got))

@@ -1,7 +1,7 @@
 package ebpf
 
 import (
-	"github.com/sirupsen/logrus"
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/consumer/sigma"
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
+	"github.com/sirupsen/logrus"
 )
 
 // These tests replay synthetic eBPF activity through the real SigmaHQ
@@ -226,7 +228,13 @@ func TestAuditRecordsTriggerSigmaAuditdRules(t *testing.T) {
 
 	// FieldKnown is on, so a rule that needs a field outside the audit field
 	// catalog (IsAuditStyleField) would be excluded here and fail the test.
-	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true,
+	// Records go through HandleEvent, as in production: keyword lists then
+	// search what the events offer (KeywordValues), not every field.
+	var out bytes.Buffer
+	logger := logrus.New()
+	logger.SetOutput(&out)
+	logger.SetFormatter(&logging.JSONFormatter{})
+	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true, Logger: logger,
 		FieldKnown: func(_, field string) bool { return IsAuditStyleField(field) }})
 	if err := c.InitializeWithRules([]string{dir}); err != nil {
 		t.Fatalf("loading rules: %v", err)
@@ -248,15 +256,10 @@ func TestAuditRecordsTriggerSigmaAuditdRules(t *testing.T) {
 			continue
 		}
 		hit := false
-		var seen []string
-		for _, e := range events {
-			fields := map[string]string{}
-			e.ForEach(func(k, v string) { fields[k] = v })
-			for _, r := range c.EvalFieldsMap(fields) {
-				seen = append(seen, r.Title)
-				if r.Title == want {
-					hit = true
-				}
+		seen := matchedTitles(t, c, &out, events...)
+		for _, title := range seen {
+			if title == want {
+				hit = true
 			}
 		}
 		if !hit {
@@ -378,6 +381,54 @@ func TestStoppedUnits(t *testing.T) {
 		if strings.Join(got, ",") != strings.Join(c.want, ",") {
 			t.Errorf("stoppedUnits(%s %v)=%v want %v", c.cmd, c.args, got, c.want)
 		}
+	}
+}
+
+// auditd writes a rule's key on the SYSCALL record only, not on the EXECVE,
+// PATH or userspace records of the same event.
+func TestExecKeyOnlyOnSyscallRecord(t *testing.T) {
+	events := auditRecordsForExec(execProc("/usr/bin/curl", "curl", 0), "/usr/bin/curl", []string{"curl", "https://example.com"})
+	for _, e := range events {
+		typ, key := e.Value("type").String, e.Value("key")
+		switch typ {
+		case "SYSCALL":
+			if key.String != "susp_activity" {
+				t.Errorf("SYSCALL key = %q, want susp_activity", key.String)
+			}
+		default:
+			if key.Valid {
+				t.Errorf("%s record carries key %q", typ, key.String)
+			}
+		}
+	}
+	// Userspace records of an exec (ADD_USER) carry no key either.
+	for _, e := range auditRecordsForExec(execProc("/usr/sbin/useradd", "useradd", 0), "/usr/sbin/useradd", []string{"useradd", "bob"}) {
+		if e.Value("type").String != "SYSCALL" && e.Value("key").Valid {
+			t.Errorf("%s record carries key %q", e.Value("type").String, e.Value("key").String)
+		}
+	}
+}
+
+// "Suspicious C2 Activities" selects on the key alone: one exec must match it
+// once, not once per record.
+func TestKeyRuleMatchesOncePerExec(t *testing.T) {
+	dir := auditRulesDir(t)
+	c := sigma.New(sigma.Config{RuleDirs: []string{dir}, MinLevel: "info", NoCollapseWS: true})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatalf("loading rules: %v", err)
+	}
+	n := 0
+	for _, e := range auditRecordsForExec(execProc("/usr/bin/ssh", "ssh", 1000), "/usr/bin/ssh", []string{"ssh", "git@github.com"}) {
+		fields := map[string]string{}
+		e.ForEach(func(k, v string) { fields[k] = v })
+		for _, r := range c.EvalFieldsMap(fields) {
+			if r.Title == "Suspicious C2 Activities" {
+				n++
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("Suspicious C2 Activities matched %d times for one exec, want 1", n)
 	}
 }
 

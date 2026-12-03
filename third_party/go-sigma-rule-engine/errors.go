@@ -1,3 +1,5 @@
+// Modified by Nextron Systems GmbH, 2026. Original: github.com/markuskont/go-sigma-rule-engine v0.3.0 (Apache-2.0). See README.md.
+
 package sigma
 
 import (
@@ -29,6 +31,16 @@ type ErrMissingConditionItem struct {
 
 func (e ErrMissingConditionItem) Error() string {
 	return fmt.Sprintf("missing condition identifier %s", e.Key)
+}
+
+// ErrEmptyIdentifier indicates a detection identifier that has no value
+// ("selection:" with nothing under it). Aurora patch: upstream panicked.
+type ErrEmptyIdentifier struct {
+	Key string
+}
+
+func (e ErrEmptyIdentifier) Error() string {
+	return fmt.Sprintf("detection identifier %s is empty", e.Key)
 }
 
 // ErrEmptyDetection indicates detection field present but empty
@@ -75,7 +87,8 @@ type ErrWip struct{}
 
 func (e ErrWip) Error() string { return "work in progress" }
 
-// ErrParseYaml indicates YAML parsing error
+// ErrParseYaml indicates YAML parsing error, or (Aurora patch) a rule file
+// that could not be read, in which case Err is an *fs.PathError.
 type ErrParseYaml struct {
 	Path  string
 	Err   error
@@ -96,6 +109,25 @@ type ErrBulkParseYaml struct {
 
 func (e ErrBulkParseYaml) Error() string {
 	return fmt.Sprintf("got %d broken yaml files", len(e.Errs))
+}
+
+// ErrReadDir indicates a directory below a rule root that could not be
+// listed, so the rules in it were not loaded. Aurora patch.
+type ErrReadDir struct {
+	Path string
+	Err  error
+}
+
+func (e ErrReadDir) Error() string { return fmt.Sprintf("cannot list %s: %s", e.Path, e.Err) }
+
+// ErrBulkReadDir collects the directories NewRuleFileList could not list.
+// Aurora patch.
+type ErrBulkReadDir struct {
+	Errs []ErrReadDir
+}
+
+func (e ErrBulkReadDir) Error() string {
+	return fmt.Sprintf("got %d rule directories that cannot be listed", len(e.Errs))
 }
 
 // ErrInvalidTokenSeq indicates expression syntax error from rule writer
@@ -132,11 +164,13 @@ type ErrInvalidKeywordConstruct struct {
 	Expr interface{}
 }
 
+// Aurora patch: %T instead of reflect.TypeOf(e.Expr).String(), which panicked
+// on a nil Expr. Likewise in ErrInvalidSelectionConstruct.
 func (e ErrInvalidKeywordConstruct) Error() string {
 	return fmt.Sprintf(`invalid type for parsing keyword expression. `+
 		`Should be slice of strings or a funky one element map where value is slice of strings. `+
-		`Or other stuff. Got |%+v| with type |%s|`,
-		e.Expr, reflect.TypeOf(e.Expr).String())
+		`Or other stuff. Got |%+v| with type |%T|`,
+		e.Expr, e.Expr)
 }
 
 // ErrInvalidSelectionConstruct indicates that parser found a selection expression
@@ -148,8 +182,8 @@ type ErrInvalidSelectionConstruct struct {
 }
 
 func (e ErrInvalidSelectionConstruct) Error() string {
-	return fmt.Sprintf("invalid type for parsing selection expression. Got |%+v| with type |%s|",
-		e.Expr, reflect.TypeOf(e.Expr).String())
+	return fmt.Sprintf("invalid type for parsing selection expression. Got |%+v| with type |%T|",
+		e.Expr, e.Expr)
 }
 
 // ErrInvalidKind indicates that type switching function received an unsupported

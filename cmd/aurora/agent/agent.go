@@ -48,6 +48,7 @@ type Agent struct {
 	statsDone      chan struct{}
 	logFile        *os.File
 	closers        []func() error
+	netSinks       []*networkSink // --tcp-target, --udp-target; for their drop counts
 	pprofSrv       *http.Server
 	pprofAddr      string
 	tamper         atomic.Pointer[tamperGuard]
@@ -71,7 +72,7 @@ func (a *Agent) Run() error {
 	}
 	defer a.closeOutputs()
 
-	if a.params.LowPrio {
+	if a.params.LowPrio && !a.params.DryRun {
 		if err := syscall.Setpriority(syscall.PRIO_PROCESS, 0, 10); err != nil {
 			log.WithError(err).Warn("Failed to lower process priority; continuing with default priority")
 		} else {
@@ -89,13 +90,18 @@ func (a *Agent) Run() error {
 	}
 
 	a.printWelcomeBanner()
-	log.Info("Aurora Linux detection agent starting")
+	if a.params.DryRun {
+		log.Info("Aurora Linux dry run: checking the configuration, Sigma rules and IOCs; no events are collected")
+	} else {
+		log.Info("Aurora Linux detection agent starting")
+	}
 	log.WithFields(log.Fields{
 		"rules":             a.params.RuleDirs,
 		"filename_iocs":     a.params.FilenameIOCPath,
 		"c2_iocs":           a.params.C2IOCPath,
 		"ringbuf_pages":     a.params.RingBufSizePages,
 		"correlation_cache": a.params.CorrelationCacheSize,
+		"correlation_mb":    a.params.CorrelationCacheMB,
 		"min_level":         a.params.MinLevel,
 		"sigma_no_collapse": a.params.SigmaNoCollapseWS,
 		"process_exclude":   a.params.ProcessExclude,
@@ -116,12 +122,15 @@ func (a *Agent) Run() error {
 		)
 	}
 
-	if err := a.startPprofEndpoint(); err != nil {
-		return err
+	if !a.params.DryRun {
+		applyGoMemoryLimit("/proc/self/cgroup", "/sys/fs/cgroup")
+		if err := a.startPprofEndpoint(); err != nil {
+			return err
+		}
 	}
 
 	// Create correlator
-	a.correlator, err = enrichment.NewCorrelator(a.params.CorrelationCacheSize)
+	a.correlator, err = enrichment.NewCorrelatorWithBudget(a.params.CorrelationCacheSize, int64(a.params.CorrelationCacheMB)<<20)
 	if err != nil {
 		return fmt.Errorf("creating correlator: %w", err)
 	}
@@ -170,6 +179,10 @@ func (a *Agent) Run() error {
 		return fmt.Errorf("initializing IOC consumer: %w", err)
 	}
 	a.dist.RegisterConsumer(a.ioc)
+
+	if a.params.DryRun {
+		return a.finishDryRun()
+	}
 
 	// Tracepoints need tracefs, which containers and minimal init systems may
 	// not mount. This must happen before the first tracepoint is attached.
@@ -320,6 +333,21 @@ func (a *Agent) Run() error {
 	return nil
 }
 
+// finishDryRun ends a dry run after the rules and IOC files were loaded. It
+// fails if a rule or an IOC line could not be loaded; each one was named in a
+// warning. Rules that load but can never match on this host only fail it with
+// --strict-rules, which already stopped the run while loading them.
+func (a *Agent) finishDryRun() error {
+	failedRules := a.consumer.FailedRules()
+	skippedIOCs := a.ioc.SkippedLines()
+	if failedRules > 0 || skippedIOCs > 0 {
+		return fmt.Errorf("dry run failed: %d Sigma rule(s) and %d IOC line(s) could not be loaded (each is named in a warning above)",
+			failedRules, skippedIOCs)
+	}
+	log.Info("Dry run passed: the configuration, Sigma rules and IOC files load; exiting without collecting events")
+	return nil
+}
+
 // providerDrainTimeout bounds how long shutdown waits for the providers'
 // event loops to return after they were closed.
 const providerDrainTimeout = 10 * time.Second
@@ -380,9 +408,11 @@ func (a *Agent) shutdown() {
 			log.WithError(err).Warn("Failed to close IOC consumer cleanly")
 		}
 	}
+	// No more alerts: flush the network targets (bounded by their flush
+	// timeout) now, so the final statistics include what they dropped.
+	a.closeOutputs()
 
 	var processed, sigmaMatches, iocMatches, lost uint64
-	var correlatorLen int
 	if a.dist != nil {
 		processed = a.dist.Processed()
 	}
@@ -395,19 +425,29 @@ func (a *Agent) shutdown() {
 	if a.listener != nil {
 		lost = a.listener.LostEvents()
 	}
-	if a.correlator != nil {
-		correlatorLen = a.correlator.Len()
-	}
 
 	fields := log.Fields{
 		"events_processed": processed,
 		"sigma_matches":    sigmaMatches,
 		"ioc_matches":      iocMatches,
 		"events_lost":      lost,
-		"correlator_size":  correlatorLen,
 	}
+	a.addCorrelatorStats(fields)
 	a.addAuditStats(fields)
+	a.addOutputStats(fields)
 	log.WithFields(fields).Info("Final statistics")
+}
+
+// addCorrelatorStats reports the parent process cache's entries and the
+// memory they hold (an estimate, bounded by --correlation-cache-mb).
+func (a *Agent) addCorrelatorStats(fields log.Fields) {
+	var size int
+	var bytes int64
+	if a.correlator != nil {
+		size, bytes = a.correlator.Len(), a.correlator.Bytes()
+	}
+	fields["correlator_size"] = size
+	fields["correlator_bytes"] = bytes
 }
 
 // addAuditStats reports audit lines dropped as unparseable. events_lost only
@@ -493,19 +533,15 @@ func (a *Agent) reportStats(stop <-chan struct{}, done chan<- struct{}) {
 		if a.ioc != nil {
 			iocMatches = a.ioc.Matches()
 		}
-		correlatorLen := 0
-		if a.correlator != nil {
-			correlatorLen = a.correlator.Len()
-		}
-
 		fields := log.Fields{
 			"events_processed": processed,
 			"sigma_matches":    sigmaMatches,
 			"ioc_matches":      iocMatches,
 			"events_lost":      lost,
-			"correlator_size":  correlatorLen,
 		}
+		a.addCorrelatorStats(fields)
 		a.addAuditStats(fields)
+		a.addOutputStats(fields)
 		if a.dnsSniffer != nil {
 			fields["dns_responses"], fields["dns_addresses"] = a.dnsSniffer.Stats()
 		}
@@ -580,6 +616,13 @@ func (a *Agent) configureLogging() (*log.Logger, error) {
 		matchLogger.SetOutput(io.Discard)
 	}
 
+	// A dry run emits no alerts, so it creates no log file and opens no
+	// network connection.
+	if a.params.DryRun {
+		rollback = false
+		return matchLogger, nil
+	}
+
 	if a.params.LogFile != "" {
 		format, err := resolveOutputFormat(a.params.LogFileFormat, a.params.JSONOutput)
 		if err != nil {
@@ -598,39 +641,59 @@ func (a *Agent) configureLogging() (*log.Logger, error) {
 	}
 
 	if a.params.TCPTarget != "" {
-		format, err := resolveOutputFormat(a.params.TCPFormat, a.params.JSONOutput)
-		if err != nil {
+		if err := a.addNetworkSink(matchLogger, "tcp", a.params.TCPTarget, a.params.TCPFormat); err != nil {
 			return nil, err
 		}
-		w, err := newNetworkWriter("tcp", a.params.TCPTarget)
-		if err != nil {
-			return nil, err
-		}
-		a.closers = append(a.closers, w.Close)
-		matchLogger.AddHook(&formattedOutputHook{
-			formatter: a.formatterFor(format),
-			writer:    w,
-		})
 	}
 
 	if a.params.UDPTarget != "" {
-		format, err := resolveOutputFormat(a.params.UDPFormat, a.params.JSONOutput)
-		if err != nil {
+		if err := a.addNetworkSink(matchLogger, "udp", a.params.UDPTarget, a.params.UDPFormat); err != nil {
 			return nil, err
 		}
-		w, err := newNetworkWriter("udp", a.params.UDPTarget)
-		if err != nil {
-			return nil, err
-		}
-		a.closers = append(a.closers, w.Close)
-		matchLogger.AddHook(&formattedOutputHook{
-			formatter: a.formatterFor(format),
-			writer:    w,
-		})
 	}
 
 	rollback = false
 	return matchLogger, nil
+}
+
+// addNetworkSink sends the match logger's alerts to a TCP or UDP target. The
+// sink queues them, so a slow or unreachable target never blocks the event
+// readers that log the alerts.
+func (a *Agent) addNetworkSink(matchLogger *log.Logger, network, target, formatFlag string) error {
+	format, err := resolveOutputFormat(formatFlag, a.params.JSONOutput)
+	if err != nil {
+		return err
+	}
+	s, err := newNetworkSink(network, target)
+	if err != nil {
+		return err
+	}
+	a.closers = append(a.closers, s.Close)
+	a.netSinks = append(a.netSinks, s)
+	matchLogger.AddHook(&formattedOutputHook{
+		formatter: a.formatterFor(format),
+		writer:    s,
+	})
+	return nil
+}
+
+// closeNetworkSinks sends what the TCP and UDP targets still have queued,
+// each bounded by its flush timeout. Aurora calls it before it exits on its
+// own (tamper.go), so the alert that explains the exit is not lost.
+func (a *Agent) closeNetworkSinks() {
+	for _, s := range a.netSinks {
+		if err := s.Close(); err != nil {
+			log.WithError(err).Warn("Failed to close output sink cleanly")
+		}
+	}
+}
+
+// addOutputStats reports the alerts each network target lost because it was
+// unreachable or too slow (tcp_alerts_dropped, udp_alerts_dropped).
+func (a *Agent) addOutputStats(fields log.Fields) {
+	for _, s := range a.netSinks {
+		fields[s.network+"_alerts_dropped"] = s.Dropped()
+	}
 }
 
 func (a *Agent) closeOutputs() {

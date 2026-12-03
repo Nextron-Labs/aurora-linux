@@ -3,6 +3,8 @@ package agent
 import (
 	"fmt"
 	"strings"
+
+	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 )
 
 // Parameters holds all configuration options for the agent.
@@ -65,6 +67,11 @@ type Parameters struct {
 	// CorrelationCacheSize is the LRU cache size for parent process correlation.
 	CorrelationCacheSize int
 
+	// CorrelationCacheMB is the memory budget of the parent process cache in
+	// MiB. Least recently used entries are evicted beyond it, whatever
+	// CorrelationCacheSize allows.
+	CorrelationCacheMB int
+
 	// ThrottleRate is the max Sigma matches per rule per second.
 	ThrottleRate float64
 
@@ -108,6 +115,11 @@ type Parameters struct {
 	// its logsource is collected but it can never match. Rules for a logsource
 	// this host does not collect do not count.
 	StrictRules bool
+
+	// DryRun loads the Sigma rules and IOC files, reports what loaded, and
+	// exits without loading eBPF programs, opening outputs or collecting
+	// events. It fails if a rule or an IOC line cannot be loaded.
+	DryRun bool
 
 	// AuditMode selects where auditd-compatible records (the input of the
 	// SigmaHQ linux/auditd rules) come from:
@@ -161,6 +173,7 @@ func DefaultParameters() Parameters {
 		Version:              DefaultVersion,
 		RingBufSizePages:     2048, // 8 MB
 		CorrelationCacheSize: 16384,
+		CorrelationCacheMB:   int(enrichment.DefaultCorrelationCacheBytes >> 20),
 		ThrottleRate:         1.0,
 		ThrottleBurst:        5,
 		MinLevel:             "medium",

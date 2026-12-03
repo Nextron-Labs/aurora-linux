@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
 	sigma "github.com/Nextron-Labs/aurora-linux/third_party/go-sigma-rule-engine"
@@ -38,9 +38,12 @@ type SigmaConsumer struct {
 	// ruleCategories[i] is the lower-cased logsource category of
 	// ruleset.Rules[i] ("" = no category).
 	ruleCategories []string
-	strictRules    bool
-	serviceHint    func([]string) string
-	excluded       []ExcludedRule
+	// prefilter skips rules whose required literals an event lacks (nil: no
+	// prefiltering).
+	prefilter   *prefilter
+	strictRules bool
+	serviceHint func([]string) string
+	excluded    []ExcludedRule
 
 	// Throttling: per-rule rate limiter to prevent duplicate spam
 	throttles     map[string]*rate.Limiter
@@ -212,6 +215,7 @@ func (s *SigmaConsumer) InitializeWithRules(ruleDirs []string) error {
 	s.ruleset = ruleset
 	s.ruleServices = ruleServices
 	s.ruleCategories = ruleCategories
+	s.prefilter = newPrefilter(filteredRules)
 	s.excluded = excluded
 	s.reportCoverage(ruleset, excluded)
 
@@ -236,6 +240,7 @@ func (s *SigmaConsumer) InitializeWithRules(ruleDirs []string) error {
 		"failed":       ruleset.Failed,
 		"unsupported":  ruleset.Unsupported,
 		"filtered_out": ruleset.Ok - len(ruleset.Rules),
+		"prefiltered":  s.prefilter.ruleCount(),
 	}).Info("Sigma rules loaded")
 
 	return nil
@@ -250,40 +255,7 @@ func (s *SigmaConsumer) HandleEvent(event provider.Event) error {
 		return nil
 	}
 
-	wrapped := &sigmaEventWrapper{event: event}
-
-	var eventServices []string
-	if sp, ok := event.(ServiceProvider); ok {
-		eventServices = sp.Services()
-	}
-
-	// Events of the audit/syslog families carry services and no category;
-	// Sysmon-style events map from their EventID; anything else is not routed.
-	category, routed := "", len(eventServices) > 0
-	if !routed {
-		category, routed = eventCategory(event.ID().EventID)
-	}
-
-	var results []sigma.Result
-	for i, tree := range s.ruleset.Rules {
-		// Category routing: a process_creation rule never sees file events,
-		// audit records or syslog lines (saves most of the per-event work).
-		if rc := s.ruleCategories[i]; routed && rc != "" && rc != category {
-			continue
-		}
-		// Logsource routing: service-specific rules only see their own events.
-		if svc := s.ruleServices[i]; svc != "" && !hasService(eventServices, svc) {
-			continue
-		}
-		if res, matched := tree.Eval(wrapped); matched {
-			results = append(results, *res)
-		}
-	}
-	if len(results) == 0 {
-		return nil
-	}
-
-	for _, result := range results {
+	for _, result := range s.evalRules(event, s.prefilter) {
 		ruleID := result.ID
 		if ruleID == "" {
 			ruleID = result.Title
@@ -299,6 +271,60 @@ func (s *SigmaConsumer) HandleEvent(event provider.Event) error {
 	}
 
 	return nil
+}
+
+// evalRules returns the rules that match event. pf may be nil (evaluate every
+// routed rule). The caller holds s.mu and has checked s.ruleset.
+func (s *SigmaConsumer) evalRules(event provider.Event, pf *prefilter) []sigma.Result {
+	wrapped := &sigmaEventWrapper{event: event}
+
+	var eventServices []string
+	if sp, ok := event.(ServiceProvider); ok {
+		eventServices = sp.Services()
+	}
+
+	// Events of the audit/syslog families carry services and no category;
+	// Sysmon-style events map from their EventID; anything else is not routed.
+	category, routed := "", len(eventServices) > 0
+	if !routed {
+		category, routed = eventCategory(event.ID().EventID)
+	}
+
+	var lits *eventLiterals
+	var results []sigma.Result
+	for i, tree := range s.ruleset.Rules {
+		// Category routing: a process_creation rule never sees file events,
+		// audit records or syslog lines (saves most of the per-event work).
+		if rc := s.ruleCategories[i]; routed && rc != "" && rc != category {
+			continue
+		}
+		// Logsource routing: service-specific rules only see their own events.
+		svc := s.ruleServices[i]
+		if svc != "" && !hasService(eventServices, svc) {
+			continue
+		}
+		// Rules with neither service nor category (keyword lists written for
+		// log lines) skip auditd-style records: an exec's EXECVE record
+		// repeats the command line of its process_creation event, so one
+		// command would match twice.
+		if svc == "" && s.ruleCategories[i] == "" && hasService(eventServices, "auditd") {
+			continue
+		}
+		// Literal prefilter: skip a rule that needs a literal the event
+		// lacks. Each field value is scanned once for all rules.
+		if pf != nil && pf.rules[i] != nil {
+			if lits == nil {
+				lits = newEventLiterals(pf, wrapped)
+			}
+			if !lits.mayMatch(i) {
+				continue
+			}
+		}
+		if res, matched := tree.Eval(wrapped); matched {
+			results = append(results, *res)
+		}
+	}
+	return results
 }
 
 // allowMatch checks the per-rule rate limiter. Returns true if this match
@@ -323,12 +349,12 @@ func (s *SigmaConsumer) allowMatch(ruleID string) bool {
 // emitMatch logs a Sigma match.
 func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 	lookupKey := ruleLookupKey(result.ID, result.Title)
-	ruleLevel := s.lookupRuleLevel(lookupKey)
+	level := alertLevelForRule(s.lookupRuleLevel(lookupKey))
 
 	fields := log.Fields{
-		"sigma_rule":  result.ID,
-		"sigma_title": result.Title,
-		"timestamp":   event.Time().Format(time.RFC3339Nano),
+		"sigma_rule":     result.ID,
+		"sigma_title":    result.Title,
+		logging.LevelKey: level,
 	}
 
 	if len(result.Tags) > 0 {
@@ -345,27 +371,19 @@ func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 	for key, value := range raw {
 		value = sanitizeFieldForLogging(key, value)
 		clean[key] = value
-
-		if _, exists := fields[key]; exists {
-			key = "event_" + key
-			if _, exists := fields[key]; exists {
-				continue
-			}
-		}
-		fields[key] = value
+		logging.AddEventField(fields, key, value)
 	}
 
 	// The same alert for the THOR v3 output format.
-	fields[thorv3.PayloadField] = s.thorPayload(event, lookupKey, ruleLevel, clean, matches)
+	fields[thorv3.PayloadField] = s.thorPayload(event, lookupKey, string(level), clean, matches)
 
-	logLevel := sigmaRuleLevelToLogLevel(ruleLevel)
-	if s.logger != nil {
-		entry := log.Entry{Logger: s.logger, Data: fields}
-		entry.Log(logLevel, "Sigma match")
-	} else {
-		entry := log.Entry{Logger: log.StandardLogger(), Data: fields}
-		entry.Log(logLevel, "Sigma match")
+	logger := s.logger
+	if logger == nil {
+		logger = log.StandardLogger()
 	}
+	// The alert's timestamp is the time of the event, not of the log write.
+	entry := log.Entry{Logger: logger, Data: fields, Time: event.Time()}
+	entry.Log(level.LogLevel(), "Sigma match")
 }
 
 func sanitizeFieldForLogging(key, value string) string {
@@ -508,22 +526,13 @@ func (s *SigmaConsumer) lookupRuleLevel(ruleID string) string {
 	return s.ruleLevels[ruleID]
 }
 
-func sigmaRuleLevelToLogLevel(ruleLevel string) log.Level {
-	normalizedLevel, _, ok := normalizeSigmaLevel(ruleLevel)
-	if !ok {
-		return log.WarnLevel
+// alertLevelForRule is the alert level for a rule's level. A rule without a
+// valid level (only loaded at --min-level info) alerts as medium.
+func alertLevelForRule(ruleLevel string) logging.AlertLevel {
+	if l, ok := logging.ParseAlertLevel(ruleLevel); ok {
+		return l
 	}
-
-	switch normalizedLevel {
-	case normalizedLevelInfo, normalizedLevelLow:
-		return log.InfoLevel
-	case normalizedLevelMedium:
-		return log.WarnLevel
-	case normalizedLevelHigh, normalizedLevelCritical:
-		return log.ErrorLevel
-	default:
-		return log.WarnLevel
-	}
+	return logging.LevelMedium
 }
 
 // Matches returns the number of Sigma matches detected.
@@ -561,7 +570,9 @@ func (w *sigmaEventWrapper) Select(key string) (interface{}, bool) {
 
 // Keywords implements sigma.Keyworder — returns unstructured message fields.
 // KeywordProvider is implemented by events whose keyword-searchable text is
-// narrower than all field values (e.g. syslog lines: the message only).
+// narrower than all field values (syslog lines: the message only; eBPF
+// events: a process's command line, a created file's name, an auditd-style
+// record's own fields).
 type KeywordProvider interface {
 	KeywordValues() []string
 }

@@ -55,6 +55,9 @@ func ValidateParameters(params Parameters) error {
 	if params.CorrelationCacheSize <= 0 {
 		return fmt.Errorf("--correlation-cache must be > 0, got %d", params.CorrelationCacheSize)
 	}
+	if params.CorrelationCacheMB <= 0 {
+		return fmt.Errorf("--correlation-cache-mb must be > 0, got %d", params.CorrelationCacheMB)
+	}
 	if params.ThrottleRate < 0 {
 		return fmt.Errorf("--throttle-rate must be >= 0, got %v", params.ThrottleRate)
 	}

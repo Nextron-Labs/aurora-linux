@@ -35,10 +35,10 @@ func (f *JSONFormatter) Format(entry *log.Entry) ([]byte, error) {
 		tsFormat = time.RFC3339Nano
 	}
 
-	data["timestamp"] = entry.Time.Format(tsFormat)
-	data["level"] = entry.Level.String()
+	data[TimestampKey] = entry.Time.Format(tsFormat)
+	data[LevelKey] = levelName(entry)
 	if entry.Message != "" {
-		data["message"] = entry.Message
+		data[MessageKey] = entry.Message
 	}
 
 	serialized, err := json.Marshal(data)

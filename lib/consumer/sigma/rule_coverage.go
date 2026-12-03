@@ -73,6 +73,17 @@ func strictViolations(rs *sigma.Ruleset, excluded []ExcludedRule) (neverMatch, n
 	return neverMatch, rs.Failed + rs.Unsupported
 }
 
+// FailedRules returns how many rules could not be loaded, including rules
+// that use an unsupported construct. Each is named in a startup warning.
+func (s *SigmaConsumer) FailedRules() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ruleset == nil {
+		return 0
+	}
+	return s.ruleset.Failed + s.ruleset.Unsupported
+}
+
 // Excluded returns the rules removed because they can never match.
 func (s *SigmaConsumer) Excluded() []ExcludedRule {
 	s.mu.RLock()

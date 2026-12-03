@@ -3,8 +3,7 @@
 // on any OS for development and testing of the non-BPF components.
 //
 // On Linux, run `go generate ./lib/provider/ebpf/` to produce the real
-// implementations in exec_monitor_bpfel.go, file_monitor_bpfel.go, and
-// net_monitor_bpfel.go.
+// implementations (*_bpfel.go, see generate.go).
 
 //go:build !linux
 
@@ -30,20 +29,18 @@ func loadExecMonitorObjects(objs *execMonitorObjects, opts *ciliumebpf.Collectio
 	return fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
 }
 
-// fileMonitorObjects holds the BPF objects for the file monitor.
-type fileMonitorObjects struct {
-	TraceSysEnterOpenat *ciliumebpf.Program
-	TraceSysExitOpenat  *ciliumebpf.Program
-	FileEvents          *ciliumebpf.Map
-	FileLostEvents      *ciliumebpf.Map
-	OpenatArgs          *ciliumebpf.Map
-	SelfPids            *ciliumebpf.Map
+// loadFileMonitor returns the file-creation tracepoint collection spec.
+func loadFileMonitor() (*ciliumebpf.CollectionSpec, error) {
+	return nil, fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
 }
 
-func (o *fileMonitorObjects) Close() error { return nil }
+// loadFileHooks returns the file-creation security-hook collection spec.
+func loadFileHooks() (*ciliumebpf.CollectionSpec, error) {
+	return nil, fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
+}
 
-func loadFileMonitorObjects(objs *fileMonitorObjects, opts *ciliumebpf.CollectionOptions) error {
-	return fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
+func loadFileHooksLegacy() (*ciliumebpf.CollectionSpec, error) {
+	return nil, fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
 }
 
 // netMonitorObjects holds the BPF objects for the network monitor.
@@ -51,6 +48,7 @@ type netMonitorObjects struct {
 	TraceInetSockSetState *ciliumebpf.Program
 	NetEvents             *ciliumebpf.Map
 	NetLostEvents         *ciliumebpf.Map
+	NetConfig             *ciliumebpf.Map
 	SelfPids              *ciliumebpf.Map
 }
 
@@ -100,6 +98,10 @@ func loadTamperHooks() (*ciliumebpf.CollectionSpec, error) {
 }
 
 func loadWhoami() (*ciliumebpf.CollectionSpec, error) {
+	return nil, fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
+}
+
+func loadNetAccept() (*ciliumebpf.CollectionSpec, error) {
 	return nil, fmt.Errorf("BPF programs are only available on Linux; run go generate on a Linux host")
 }
 

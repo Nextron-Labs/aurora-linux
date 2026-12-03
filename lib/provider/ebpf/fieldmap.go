@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"bytes"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -15,12 +16,13 @@ func joinCmdline(data []byte) (cmdline string, truncated bool) {
 	if len(data) == 0 {
 		return "", false
 	}
-
-	// Replace NUL bytes with spaces
-	s := strings.ReplaceAll(string(data), "\x00", " ")
-	s = strings.TrimRight(s, " ")
-
 	truncated = len(data) >= maxCmdlineBytes
+
+	// Trim the trailing separators before converting. Trimming the converted
+	// string would return a substring that keeps the whole buffer alive: an
+	// argv padded with spaces or empty arguments would then hold up to 32 KiB
+	// in the parent process cache, which charges only the visible text.
+	s := strings.ReplaceAll(string(bytes.TrimRight(data, "\x00 ")), "\x00", " ")
 	if truncated {
 		s += " ...(truncated)"
 	}
@@ -78,33 +80,64 @@ func buildFileFieldsMap(
 	return fields
 }
 
-// buildNetFieldsMap constructs the DataFieldsMap for a network_connection event.
-func buildNetFieldsMap(
-	pid, uid uint32,
-	image string,
-	username string,
-	srcIP string,
-	srcPort uint16,
-	dstIP string,
-	dstPort uint16,
-	dstHostname string,
-	initiated bool,
-) enrichment.DataFieldsMap {
+// netConn is a TCP connection in Sysmon's terms: Source is the end that
+// initiated it, Destination the end that accepted it. For an outbound
+// connection Source is local; for an inbound one it is the remote client and
+// Destination the local listener.
+type netConn struct {
+	srcIP       string
+	srcPort     uint16
+	dstIP       string
+	dstPort     uint16
+	dstHostname string
+	initiated   bool
+}
+
+// netProcess is the process a network event is attributed to.
+type netProcess struct {
+	pid   uint32
+	image string
+	user  string
+}
+
+// netFlagNoProcess mirrors NET_F_NO_PROCESS in bpf/aurora_net.h: the event
+// was seen outside the owning task's context, pid and uid are unknown.
+const netFlagNoProcess = 1
+
+const afInet = 2
+
+// netConnFromRaw maps the local/remote ends of a BPF net event to
+// Source/Destination.
+func netConnFromRaw(raw *bpfNetEvent) netConn {
+	local := formatNetAddr(raw.Family, raw.LocalAddr)
+	remote := formatNetAddr(raw.Family, raw.RemoteAddr)
+	if raw.Initiated == 1 {
+		return netConn{srcIP: local, srcPort: raw.LocalPort, dstIP: remote, dstPort: raw.RemotePort, initiated: true}
+	}
+	return netConn{srcIP: remote, srcPort: raw.RemotePort, dstIP: local, dstPort: raw.LocalPort}
+}
+
+// buildNetFieldsMap constructs the DataFieldsMap for a network_connection
+// event. proc is nil when the process is unknown; Image, User and ProcessId
+// are then left out rather than guessed.
+func buildNetFieldsMap(proc *netProcess, c netConn) enrichment.DataFieldsMap {
 	fields := make(enrichment.DataFieldsMap, 10)
 
-	fields.AddField("Image", image)
-	fields.AddField("DestinationIp", dstIP)
-	fields.AddField("DestinationPort", strconv.Itoa(int(dstPort)))
-	fields.AddField("SourceIp", srcIP)
-	fields.AddField("SourcePort", strconv.Itoa(int(srcPort)))
-	fields.AddField("User", username)
-	fields.AddField("ProcessId", strconv.FormatUint(uint64(pid), 10))
+	if proc != nil {
+		fields.AddField("Image", proc.image)
+		fields.AddField("User", proc.user)
+		fields.AddField("ProcessId", strconv.FormatUint(uint64(proc.pid), 10))
+	}
+	fields.AddField("DestinationIp", c.dstIP)
+	fields.AddField("DestinationPort", strconv.Itoa(int(c.dstPort)))
+	fields.AddField("SourceIp", c.srcIP)
+	fields.AddField("SourcePort", strconv.Itoa(int(c.srcPort)))
 	fields.AddField("Protocol", "tcp")
-	// The name that last resolved to dstIP in a DNS response Aurora saw
-	// (lib/dnscache), or "" if none did.
-	fields.AddField("DestinationHostname", dstHostname)
+	// The name that last resolved to DestinationIp in a DNS response Aurora
+	// saw (lib/dnscache), or "" if none did.
+	fields.AddField("DestinationHostname", c.dstHostname)
 
-	if initiated {
+	if c.initiated {
 		fields.AddField("Initiated", "true")
 	} else {
 		fields.AddField("Initiated", "false")
@@ -239,7 +272,17 @@ func formatIPv4(addr [16]byte) string {
 		strconv.Itoa(int(addr[15]))
 }
 
-// formatIPv6 formats a 16-byte IPv6 address as a string.
+// formatIPv6 formats a 16-byte IPv6 address as a string. An IPv4-mapped
+// address (IPv4 peer of a dual-stack socket) is shown as plain IPv4, so CIDR
+// filters and IOCs written for IPv4 match it.
 func formatIPv6(addr [16]byte) string {
-	return netip.AddrFrom16(addr).String()
+	return netip.AddrFrom16(addr).Unmap().String()
+}
+
+// formatNetAddr formats an address of a BPF net event of the given family.
+func formatNetAddr(family uint8, addr [16]byte) string {
+	if family == afInet {
+		return formatIPv4(addr)
+	}
+	return formatIPv6(addr)
 }

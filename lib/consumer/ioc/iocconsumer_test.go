@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	log "github.com/sirupsen/logrus"
 )
@@ -83,8 +84,8 @@ func TestFilenameIOCFalsePositiveExclusionAndMatch(t *testing.T) {
 	if got, _ := lines[0]["ioc_level"].(string); got != "high" {
 		t.Fatalf("ioc_level = %q, want high", got)
 	}
-	if got, _ := lines[0]["level"].(string); got != "error" {
-		t.Fatalf("level = %q, want error", got)
+	if got, _ := lines[0]["level"].(string); got != "high" {
+		t.Fatalf("level = %q, want high", got)
 	}
 }
 
@@ -172,6 +173,52 @@ func TestC2IOCMatchesNetworkFieldsOnly(t *testing.T) {
 	}
 }
 
+// Inbound connections (Initiated false) carry the remote peer in SourceIp, as
+// Sysmon does; outbound ones carry the local address there.
+func TestC2IOCMatchesSourceIpOfInboundConnections(t *testing.T) {
+	c2IOCPath := filepath.Join(t.TempDir(), "c2-iocs.txt")
+	if err := os.WriteFile(c2IOCPath, []byte("203.0.113.5\n"), 0600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	matchLogger, out := testLogger()
+	consumer := New(Config{C2IOCPath: c2IOCPath, C2IOCRequired: true, Logger: matchLogger})
+	if err := consumer.Initialize(); err != nil {
+		t.Fatalf("Initialize() error = %v", err)
+	}
+
+	netEvent := func(initiated, src, dst string) *testEvent {
+		return &testEvent{
+			id:     provider.EventIdentifier{ProviderName: "LinuxEBPF", EventID: 3},
+			source: "LinuxEBPF:NetConnect",
+			ts:     time.Unix(1700000200, 0).UTC(),
+			fields: enrichment.DataFieldsMap{
+				"Initiated":     enrichment.NewStringValue(initiated),
+				"SourceIp":      enrichment.NewStringValue(src),
+				"DestinationIp": enrichment.NewStringValue(dst),
+			},
+		}
+	}
+	// Inbound from the C2 address to the local sshd: matches.
+	if err := consumer.HandleEvent(netEvent("false", "203.0.113.5", "192.168.1.1")); err != nil {
+		t.Fatal(err)
+	}
+	// Outbound: SourceIp is the local end and is not checked.
+	if err := consumer.HandleEvent(netEvent("true", "203.0.113.5", "192.168.1.1")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := consumer.Matches(); got != 1 {
+		t.Fatalf("Matches() = %d, want 1", got)
+	}
+	lines := decodeJSONLines(t, out)
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 IOC alert line, got %d", len(lines))
+	}
+	if got, _ := lines[0]["ioc_field"].(string); got != "SourceIp" {
+		t.Fatalf("ioc_field = %q, want SourceIp", got)
+	}
+}
+
 func TestC2IOCWithScoreParsing(t *testing.T) {
 	tmpDir := t.TempDir()
 	c2IOCPath := filepath.Join(tmpDir, "c2-iocs.txt")
@@ -205,15 +252,14 @@ func TestC2IOCWithScoreParsing(t *testing.T) {
 		value     string
 		wantScore int
 		wantLevel string
-		wantLog   string
 	}{
-		{"critical_domain", "DestinationHostname", "high-severity.evil.com", 95, "critical", "error"},
-		{"medium_domain", "DestinationHostname", "medium-severity.evil.com", 65, "medium", "warning"},
-		{"low_domain", "DestinationHostname", "low-severity.evil.com", 40, "low", "info"},
-		{"default_domain", "DestinationHostname", "no-score.evil.com", defaultC2Score, "high", "error"},
-		{"critical_ip", "DestinationIp", "10.0.0.1", 90, "critical", "error"},
-		{"low_ip", "DestinationIp", "10.0.0.2", 50, "low", "info"},
-		{"default_ip", "DestinationIp", "10.0.0.3", defaultC2Score, "high", "error"},
+		{"critical_domain", "DestinationHostname", "high-severity.evil.com", 95, "critical"},
+		{"medium_domain", "DestinationHostname", "medium-severity.evil.com", 65, "medium"},
+		{"low_domain", "DestinationHostname", "low-severity.evil.com", 40, "low"},
+		{"default_domain", "DestinationHostname", "no-score.evil.com", defaultC2Score, "high"},
+		{"critical_ip", "DestinationIp", "10.0.0.1", 90, "critical"},
+		{"low_ip", "DestinationIp", "10.0.0.2", 50, "low"},
+		{"default_ip", "DestinationIp", "10.0.0.3", defaultC2Score, "high"},
 	}
 
 	for _, tc := range tests {
@@ -248,8 +294,12 @@ func TestC2IOCWithScoreParsing(t *testing.T) {
 			if got, _ := line["ioc_level"].(string); got != tc.wantLevel {
 				t.Fatalf("ioc_level = %q, want %q", got, tc.wantLevel)
 			}
-			if got, _ := line["level"].(string); got != tc.wantLog {
-				t.Fatalf("level = %q, want %q", got, tc.wantLog)
+			if got, _ := line["level"].(string); got != tc.wantLevel {
+				t.Fatalf("level = %q, want %q", got, tc.wantLevel)
+			}
+			// The alert's timestamp is the event's time.
+			if got, want := line["timestamp"], time.Unix(1700000200, 0).UTC().Format(time.RFC3339Nano); got != want {
+				t.Fatalf("timestamp = %v, want %s", got, want)
 			}
 		})
 	}
@@ -389,32 +439,19 @@ func TestScoreToLevel(t *testing.T) {
 		{59, log.InfoLevel, "low"},
 		{50, log.InfoLevel, "low"},
 		{40, log.InfoLevel, "low"},
-		{39, log.InfoLevel, "info"},
-		{20, log.InfoLevel, "info"},
-		{0, log.InfoLevel, "info"},
-		{-1, log.InfoLevel, "info"},
+		{39, log.InfoLevel, "informational"},
+		{20, log.InfoLevel, "informational"},
+		{0, log.InfoLevel, "informational"},
+		{-1, log.InfoLevel, "informational"},
 	}
 
 	for _, tc := range tests {
-		gotLevel, gotName := scoreToLevel(tc.score)
-		if gotLevel != tc.wantLevel {
-			t.Fatalf("scoreToLevel(%d) level = %v, want %v", tc.score, gotLevel, tc.wantLevel)
+		got := scoreToLevel(tc.score)
+		if string(got) != tc.wantName {
+			t.Fatalf("scoreToLevel(%d) = %q, want %q", tc.score, got, tc.wantName)
 		}
-		if gotName != tc.wantName {
-			t.Fatalf("scoreToLevel(%d) name = %q, want %q", tc.score, gotName, tc.wantName)
-		}
-	}
-}
-
-func TestLogLevelForFilenameScoreBackwardsCompat(t *testing.T) {
-	// logLevelForFilenameScore wraps scoreToLevel for backwards compatibility.
-	// Verify it returns the same log.Level as scoreToLevel.
-	scores := []int{100, 90, 80, 75, 74, 60, 50, 40, 39, 0, -1}
-	for _, score := range scores {
-		got := logLevelForFilenameScore(score)
-		want, _ := scoreToLevel(score)
-		if got != want {
-			t.Fatalf("logLevelForFilenameScore(%d) = %v, want %v", score, got, want)
+		if got.LogLevel() != tc.wantLevel {
+			t.Fatalf("scoreToLevel(%d).LogLevel() = %v, want %v", tc.score, got.LogLevel(), tc.wantLevel)
 		}
 	}
 }
@@ -513,7 +550,7 @@ func TestLoadFilenameIOCsDuplicateDedup(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, _, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}
@@ -538,12 +575,15 @@ func TestLoadFilenameIOCsSkipsMalformedLines(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, skipped, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 valid entry, got %d", len(entries))
+	}
+	if skipped != 4 {
+		t.Fatalf("skipped = %d, want 4 (comments and blank lines do not count)", skipped)
 	}
 	if entries[0].rawPattern != `(?i)/good\.exe` {
 		t.Fatalf("pattern = %q, want (?i)/good\\.exe", entries[0].rawPattern)
@@ -554,7 +594,7 @@ func TestLoadFilenameIOCsSkipsMalformedLines(t *testing.T) {
 }
 
 func TestLoadFilenameIOCsEmptyPath(t *testing.T) {
-	entries, err := loadFilenameIOCs("", true)
+	entries, _, err := loadFilenameIOCs("", true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -578,7 +618,7 @@ func TestLoadC2IOCsCategorizesCorrectly(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -611,7 +651,7 @@ func TestLoadC2IOCsWithScores(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -657,7 +697,7 @@ func TestLoadC2IOCsRejectsWhitespacedLines(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -746,13 +786,12 @@ func TestFilenameIOCLevelField(t *testing.T) {
 	tests := []struct {
 		filename  string
 		wantLevel string
-		wantLog   string
 	}{
-		{"/tmp/critical-tool.exe", "critical", "error"},
-		{"/tmp/high-risk.exe", "high", "error"},
-		{"/tmp/medium-risk.exe", "medium", "warning"},
-		{"/tmp/low-risk.exe", "low", "info"},
-		{"/tmp/info-only.exe", "info", "info"},
+		{"/tmp/critical-tool.exe", "critical"},
+		{"/tmp/high-risk.exe", "high"},
+		{"/tmp/medium-risk.exe", "medium"},
+		{"/tmp/low-risk.exe", "low"},
+		{"/tmp/info-only.exe", "informational"},
 	}
 
 	for _, tc := range tests {
@@ -779,8 +818,8 @@ func TestFilenameIOCLevelField(t *testing.T) {
 			if got, _ := lines[i]["ioc_level"].(string); got != tc.wantLevel {
 				t.Fatalf("ioc_level = %q, want %q", got, tc.wantLevel)
 			}
-			if got, _ := lines[i]["level"].(string); got != tc.wantLog {
-				t.Fatalf("level = %q, want %q", got, tc.wantLog)
+			if got, _ := lines[i]["level"].(string); got != tc.wantLevel {
+				t.Fatalf("level = %q, want %q", got, tc.wantLevel)
 			}
 		})
 	}
@@ -811,7 +850,7 @@ func TestLoadC2IOCsRejectsMalformedEntries(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -872,7 +911,7 @@ func TestLoadFilenameIOCsThreeFieldFormat(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, _, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}
@@ -929,7 +968,7 @@ func TestLoadFilenameIOCsRejectsMalformedEntries(t *testing.T) {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, _, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}
@@ -954,7 +993,7 @@ func testLogger() (*log.Logger, *bytes.Buffer) {
 	var out bytes.Buffer
 	logger := log.New()
 	logger.SetOutput(&out)
-	logger.SetFormatter(&log.JSONFormatter{DisableTimestamp: true})
+	logger.SetFormatter(&logging.JSONFormatter{}) // Aurora's: writes the alert level
 	return logger, &out
 }
 
@@ -978,4 +1017,25 @@ func decodeJSONLines(t *testing.T, out *bytes.Buffer) []map[string]interface{} {
 		t.Fatalf("scanner.Err() = %v", err)
 	}
 	return lines
+}
+
+// SkippedLines adds up the invalid lines of both IOC files, so a dry run can
+// fail on them.
+func TestConsumerSkippedLines(t *testing.T) {
+	dir := t.TempDir()
+	filenamePath := filepath.Join(dir, "filename-iocs.txt")
+	c2Path := filepath.Join(dir, "c2-iocs.txt")
+	if err := os.WriteFile(filenamePath, []byte("/tmp/ok;80\n(bad;80\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c2Path, []byte("# comment\n198.51.100.1\nbad:host\nwith space\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := New(Config{FilenameIOCPath: filenamePath, C2IOCPath: c2Path})
+	if err := c.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.SkippedLines(); got != 3 {
+		t.Fatalf("SkippedLines() = %d, want 3", got)
+	}
 }

@@ -43,7 +43,11 @@ func (f *SyslogFormatter) Format(entry *log.Entry) ([]byte, error) {
 	if facility < 0 || facility > 23 {
 		facility = 1 // user-level messages
 	}
-	priority := facility*8 + severityForLevel(entry.Level)
+	severity := severityForLevel(entry.Level)
+	if l, ok := alertLevel(entry); ok {
+		severity = l.syslogSeverity()
+	}
+	priority := facility*8 + severity
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "<%d>1 %s %s %s - - -", priority, entry.Time.Format(tsFormat), hostname, appName)

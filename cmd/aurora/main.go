@@ -34,7 +34,8 @@ func main() {
 		Short: "Aurora Linux detection agent",
 		Long:  helpLong(version),
 		Example: `  aurora --rules /opt/sigma/rules/linux --json
-  aurora --rules /opt/sigma/rules/linux --rules /opt/custom/sigma --verbose`,
+  aurora --rules /opt/sigma/rules/linux --rules /opt/custom/sigma --verbose
+  aurora --rules /opt/custom/sigma --dry-run`,
 		Version:       version,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
@@ -80,7 +81,8 @@ func main() {
 	flags.BoolVar(&params.JSONOutput, "json", false, "Enable JSON output format")
 	flags.StringVar(&params.JSONFormat, "json-format", params.JSONFormat, "Layout of JSON output: thor-v3 (THOR JSON log format 3.0.0, shared with other Nextron products) or aurora (the layout used before)")
 	flags.IntVar(&params.RingBufSizePages, "ringbuf-size", params.RingBufSizePages, "Ring buffer size in pages (must be power of 2; currently informational)")
-	flags.IntVar(&params.CorrelationCacheSize, "correlation-cache", params.CorrelationCacheSize, "LRU cache size for parent process correlation")
+	flags.IntVar(&params.CorrelationCacheSize, "correlation-cache", params.CorrelationCacheSize, "Maximum entries in the parent process cache")
+	flags.IntVar(&params.CorrelationCacheMB, "correlation-cache-mb", params.CorrelationCacheMB, "Memory budget of the parent process cache in MiB (least recently used entries are evicted beyond it)")
 	flags.Float64Var(&params.ThrottleRate, "throttle-rate", params.ThrottleRate, "Max Sigma matches per rule per second")
 	flags.IntVar(&params.ThrottleBurst, "throttle-burst", params.ThrottleBurst, "Burst size for per-rule throttle")
 	flags.StringVar(&params.MinLevel, "min-level", params.MinLevel, "Minimum Sigma rule level to load (info, low, medium, high, critical)")
@@ -92,6 +94,7 @@ func main() {
 	flags.BoolVar(&params.SyslogJournal, "syslog-journal", false, "Optional: also follow the systemd journal as syslog input (needs journalctl)")
 	flags.StringVar(&params.TamperProtection, "tamper-protection", "", "Anti-tamper mode: detect (default: alert on kill/ptrace/eBPF interference, canary self-test), enforce (also deny via BPF-LSM; blocks other tracing eBPF tools) or off")
 	flags.BoolVar(&params.StrictRules, "strict-rules", false, "Fail at startup if a Sigma rule cannot be loaded, or if its logsource is collected but it can never match (rules for a logsource this host does not collect do not count)")
+	flags.BoolVar(&params.DryRun, "dry-run", false, "Check the configuration, Sigma rules and IOC files, then exit without collecting events (needs no root; fails if a rule or an IOC line cannot be loaded)")
 	flags.StringVar(&params.AuditMode, "audit-mode", "", "Source of auditd-compatible records for the Sigma linux/auditd rules: ebpf (default, no auditd needed), auditd (tail audit log instead), both, or off")
 	flags.StringSliceVar(&params.AuditLogFiles, "audit-log", nil, "Paths to auditd log files to process (repeatable; default /var/log/audit/audit.log in --audit-mode auditd or both; without --audit-mode, implies --audit-mode auditd)")
 
@@ -163,6 +166,8 @@ func applyCLIOverrides(set *pflag.FlagSet, dst *agent.Parameters, cli agent.Para
 			dst.RingBufSizePages = cli.RingBufSizePages
 		case "correlation-cache":
 			dst.CorrelationCacheSize = cli.CorrelationCacheSize
+		case "correlation-cache-mb":
+			dst.CorrelationCacheMB = cli.CorrelationCacheMB
 		case "throttle-rate":
 			dst.ThrottleRate = cli.ThrottleRate
 		case "throttle-burst":
@@ -185,6 +190,8 @@ func applyCLIOverrides(set *pflag.FlagSet, dst *agent.Parameters, cli agent.Para
 			dst.TamperProtection = cli.TamperProtection
 		case "strict-rules":
 			dst.StrictRules = cli.StrictRules
+		case "dry-run":
+			dst.DryRun = cli.DryRun
 		case "audit-mode":
 			dst.AuditMode = cli.AuditMode
 		case "audit-log":

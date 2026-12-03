@@ -27,6 +27,7 @@ udp-format: syslog
 udp-target: 127.0.0.1:1515
 ringbuf-size: 4096
 correlation-cache: 8192
+correlation-cache-mb: 32
 throttle-rate: 2.5
 throttle-burst: 10
 min-level: medium
@@ -77,8 +78,8 @@ audit-log:
 	if params.UDPFormat != "syslog" || params.UDPTarget != "127.0.0.1:1515" {
 		t.Fatalf("udp settings not applied: format=%q target=%q", params.UDPFormat, params.UDPTarget)
 	}
-	if params.RingBufSizePages != 4096 || params.CorrelationCacheSize != 8192 {
-		t.Fatalf("numeric settings not applied: ringbuf=%d cache=%d", params.RingBufSizePages, params.CorrelationCacheSize)
+	if params.RingBufSizePages != 4096 || params.CorrelationCacheSize != 8192 || params.CorrelationCacheMB != 32 {
+		t.Fatalf("numeric settings not applied: ringbuf=%d cache=%d cache-mb=%d", params.RingBufSizePages, params.CorrelationCacheSize, params.CorrelationCacheMB)
 	}
 	if params.ThrottleRate != 2.5 || params.ThrottleBurst != 10 {
 		t.Fatalf("throttle settings not applied: rate=%v burst=%d", params.ThrottleRate, params.ThrottleBurst)

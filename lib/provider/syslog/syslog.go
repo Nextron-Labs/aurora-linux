@@ -98,8 +98,9 @@ var selfAlertShapes = []struct{ prefix, key string }{
 	{"Aurora tamper alert: ", "alert_type"},
 }
 
-// textLogPrefix matches the timestamp and level of Aurora's text format.
-var textLogPrefix = regexp.MustCompile(`^\S+ (?:TRACE|DEBUG|INFO|WARNING|ERROR|FATAL|PANIC) `)
+// textLogPrefix matches the timestamp and level of Aurora's text format: a
+// logrus level, or an alert level (lib/logging.AlertLevel).
+var textLogPrefix = regexp.MustCompile(`^\S+ (?:TRACE|DEBUG|INFO|WARNING|ERROR|FATAL|PANIC|INFORMATIONAL|LOW|MEDIUM|HIGH|CRITICAL) `)
 
 // looksLikeAuroraAlert reports whether a syslog message is one of Aurora's
 // alerts in JSON, text or syslog format.
