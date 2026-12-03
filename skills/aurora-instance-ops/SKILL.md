@@ -34,7 +34,7 @@ From an extracted release package (`aurora-linux-vX.Y.Z-linux-<arch>.tar.gz`):
 cd aurora-linux-vX.Y.Z-linux-<arch>
 sudo ./scripts/install-service.sh
 # Offline hosts: use the bundled rules instead of downloading
-sudo ./scripts/install-service.sh --rules-source ./sigma-rules/linux
+sudo ./scripts/install-service.sh --skip-signature-update
 ```
 An existing `/opt/aurora-linux/config/aurora.env` is kept (new defaults go to `aurora.env.new`) unless `--force-env` is given.
 
@@ -145,7 +145,7 @@ go tool pprof -http=:0 /tmp/aurora-profiles/aurora-heap-<later>.pprof
 
 ## Scheduled Maintenance
 
-Install recurring maintenance (signature refresh + service restart):
+Install recurring maintenance (signature refresh; the service is restarted only when something new was installed, and rolled back if it does not keep running):
 ```bash
 sudo ./scripts/install-maintenance-cron.sh --schedule "17 3 * * *"
 ```
@@ -162,6 +162,7 @@ Expected artifacts:
 - `/etc/cron.d/aurora-maintenance`
 - `/opt/aurora-linux/bin/aurora-maintenance.sh`
 - `/var/log/aurora-linux/maintenance.log`
+- `/opt/aurora-linux/backup/` (previous rules and binaries; `aurora-util update-signatures --rollback` / `upgrade-aurora --rollback` restore them)
 
 ## Quick Troubleshooting Checks
 

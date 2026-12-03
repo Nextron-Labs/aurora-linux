@@ -27,13 +27,17 @@ func (f *TextFormatter) Format(entry *log.Entry) ([]byte, error) {
 
 	b.WriteString(entry.Time.Format(tsFormat))
 	b.WriteString(" ")
-	b.WriteString(strings.ToUpper(entry.Level.String()))
+	b.WriteString(strings.ToUpper(levelName(entry)))
 	b.WriteString(" ")
 	b.WriteString(sanitizeMessage(entry.Message))
 
 	// Sort field keys for consistent output
+	_, hasAlertLevel := alertLevel(entry)
 	keys := make([]string, 0, len(entry.Data))
 	for k := range entry.Data {
+		if k == LevelKey && hasAlertLevel {
+			continue // already printed as the level word
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)

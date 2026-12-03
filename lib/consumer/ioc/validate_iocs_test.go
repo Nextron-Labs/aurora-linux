@@ -1,20 +1,17 @@
 package ioc
 
 import (
-	"os"
 	"testing"
 )
 
-// TestValidateRealC2IOCs loads the production C2 IOC file and verifies
+// TestValidateRealC2IOCs loads the shipped C2 IOC file and verifies
 // all entries are accepted. This catches regressions where validation
 // rejects previously-valid indicators.
 func TestValidateRealC2IOCs(t *testing.T) {
-	const path = "/opt/aurora-linux/resources/iocs/c2-iocs.txt"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skipf("production IOC file not found: %s", path)
-	}
+	// The IOC file shipped in the packages (repository root).
+	const path = "../../../resources/iocs/c2-iocs.txt"
 
-	domains, ips, err := loadC2IOCs(path, true)
+	domains, ips, _, err := loadC2IOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadC2IOCs() error = %v", err)
 	}
@@ -42,12 +39,10 @@ func TestValidateRealC2IOCs(t *testing.T) {
 // TestValidateRealFilenameIOCs loads the production filename IOC file
 // and verifies all entries are accepted.
 func TestValidateRealFilenameIOCs(t *testing.T) {
-	const path = "/opt/aurora-linux/resources/iocs/filename-iocs.txt"
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skipf("production IOC file not found: %s", path)
-	}
+	// The IOC file shipped in the packages (repository root).
+	const path = "../../../resources/iocs/filename-iocs.txt"
 
-	entries, err := loadFilenameIOCs(path, true)
+	entries, _, err := loadFilenameIOCs(path, true)
 	if err != nil {
 		t.Fatalf("loadFilenameIOCs() error = %v", err)
 	}

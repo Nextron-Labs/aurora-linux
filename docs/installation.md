@@ -17,14 +17,14 @@ A package contains:
 - the bundled IOC files (`resources/iocs/`)
 - the systemd unit, the default config and templates
 - the install scripts
-- the SigmaHQ Linux rules of the latest SigmaHQ release (`sigma-rules/linux`), with the Linux rules from `rules-emerging-threats` in `sigma-rules/linux/emerging-threats`
+- the SigmaHQ Linux rules of the latest SigmaHQ release (`sigma-rules/rules/linux`, SigmaHQ's own layout), with the Linux rules from `rules-emerging-threats` in `sigma-rules/rules/linux/emerging-threats`
 
 Run it in the foreground:
 
 ```bash
 tar xzf aurora-linux-vX.Y.Z-linux-amd64.tar.gz
 cd aurora-linux-vX.Y.Z-linux-amd64
-sudo ./aurora --rules ./sigma-rules/linux --json
+sudo ./aurora --rules ./sigma-rules/rules/linux --json
 ```
 
 ## Install as a service
@@ -36,7 +36,7 @@ The install script supports Ubuntu/Debian, RHEL/Fedora and Arch.
 sudo ./scripts/install-service.sh
 
 # Offline: use the bundled rules instead of downloading them
-sudo ./scripts/install-service.sh --rules-source ./sigma-rules/linux
+sudo ./scripts/install-service.sh --skip-signature-update
 
 # From a source checkout, after building
 sudo ./scripts/install-service.sh --aurora-binary ./aurora --aurora-util-binary ./aurora-util
@@ -47,13 +47,13 @@ The script:
 1. installs the dependencies: systemd, cron, curl, tar, CA certificates
 2. copies Aurora, `aurora-util`, the IOC files and the templates to `/opt/aurora-linux`
 3. writes the config to `/opt/aurora-linux/config/aurora.env`, but keeps an existing one (the new defaults go to `aurora.env.new`)
-4. installs the Sigma rules to `/opt/aurora-linux/sigma-rules/rules/linux`, from `--rules-source` or downloaded from the latest SigmaHQ release
+4. installs the Sigma rules to `/opt/aurora-linux/sigma-rules/rules/linux`: from `--rules-source` if given, otherwise the latest SigmaHQ release. If that download is skipped or fails, it keeps the rules already installed or installs the ones bundled with the package
 5. installs `/etc/systemd/system/aurora.service`, then enables and starts it
 
 | Option | Effect |
 |---|---|
 | `--rules-source <dir>` | Copy rules from this folder instead of downloading them |
-| `--skip-signature-update` | Don't download rules |
+| `--skip-signature-update` | Don't download rules; keep the installed ones or use the bundled ones |
 | `--force-env` | Overwrite an existing `aurora.env` |
 | `--skip-deps` | Don't install packages |
 | `--disable-service`, `--no-start` | Don't enable or don't start the service |
@@ -68,9 +68,14 @@ The service reads `/opt/aurora-linux/config/aurora.env`:
 | `AURORA_RULES_DIR` | `/opt/aurora-linux/sigma-rules/rules/linux` |
 | `AURORA_LOG_FILE` | `/var/log/aurora-linux/aurora.log` |
 | `AURORA_OUTPUT_FLAG` | `--json` (empty for text output) |
-| `AURORA_EXTRA_ARGS` | Any other flags, e.g. `--min-level medium --syslog-log /var/log/auth.log` |
+| `AURORA_EXTRA_ARGS` | Any other flags, e.g. `--min-level high --syslog-log /var/log/auth.log` |
+| `GITHUB_TOKEN` | Not set. A GitHub token for `aurora-util`; the [maintenance job](#scheduled-maintenance) reads it from this file |
 
 Restart the service after a change: `sudo systemctl restart aurora`.
+
+The service restarts Aurora 3 seconds after every exit and has no start limit, so it never stays down on its own. A startup error that persists, such as a bad flag in `AURORA_EXTRA_ARGS`, therefore shows up as a retry every 3 seconds, not as a failed unit: `systemctl status aurora` reports `activating (auto-restart)`, and `journalctl -u aurora` shows the error.
+
+The file is readable by every user (mode 0644). If you put a `GITHUB_TOKEN` into it, make it readable by root only: `sudo chmod 600 /opt/aurora-linux/config/aurora.env`.
 
 Templates for log forwarding (rsyslog) and cron are installed under `/opt/aurora-linux/deploy/templates/`.
 
@@ -120,8 +125,8 @@ Notes:
 ## Updates with aurora-util
 
 ```bash
-# Rules of the latest SigmaHQ release to /opt/aurora-linux/sigma-rules/rules/linux (the old rules are kept
-# as a backup): all of rules/linux, plus the Linux rules from rules-emerging-threats in .../emerging-threats.
+# Rules of the latest SigmaHQ release to /opt/aurora-linux/sigma-rules/rules/linux: all of rules/linux,
+# plus the Linux rules from rules-emerging-threats in .../emerging-threats.
 sudo /opt/aurora-linux/aurora-util update-signatures
 
 # Only rules/linux
@@ -135,11 +140,36 @@ sudo systemctl restart aurora
 
 Both commands accept `--version <tag>`, `--dry-run` and `--github-token` (default: the `GITHUB_TOKEN` variable). `upgrade-aurora` replaces only the `aurora` binary, not `aurora-util`, the IOC files or the service files.
 
-`update-signatures` installs the release's source archive, so you get rules of every level, as in the package. Which of them Aurora loads is up to `--min-level`. The default, `info`, loads all of them; `--min-level medium` skips the low and informational ones, for example. `--asset` installs one of the release's packaged archives instead, such as `sigma_core.zip`. SigmaHQ's packaged archives leave out low and informational rules.
+`update-signatures` installs the release's source archive, so you get rules of every level, as in the package. Which of them Aurora loads is up to `--min-level`. The default, `medium`, loads the medium, high and critical rules; `--min-level info` loads all of them. `--asset` installs one of the release's packaged archives instead, such as `sigma_core.zip`. SigmaHQ's packaged archives leave out low and informational rules.
+
+Both commands install nothing if there is nothing new:
+
+- `update-signatures` records the release and a digest of the installed files in `/opt/aurora-linux/sigma-rules/SOURCE.txt` (`SOURCE.txt` next to the rules directory if it is not inside a `sigma-rules` directory). If the release is the one recorded there and the files are unchanged, it does not download anything.
+- `upgrade-aurora` compares the release's binary with the installed one.
+
+`--force` installs the release anyway.
+
+Before they replace anything, both commands check the new version: `update-signatures` loads the new rules with Aurora's Sigma loader and refuses them if the loader fails or crashes, or if no rule loads (single rules that fail to load are listed as warnings: Aurora skips them, but with `--strict-rules` it does not start, and the [maintenance job](#scheduled-maintenance) rolls back). `upgrade-aurora` runs the new binary with `--version` and refuses a binary that does not run on this host.
+
+### Backups and rollback
+
+The replaced rules (with their `SOURCE.txt`) and the replaced binary go to `/opt/aurora-linux/backup/`, outside the rules directory, so that `--rules` pointed at a parent directory does not load old rules. Each command keeps the newest 3 backups (`--keep-backups`). `--backup-dir` puts them elsewhere; it must be on the same file system as the rules directory.
+
+`--rollback` restores the newest backup and remembers what it removed: that release is not installed again until you pass `--force`, but a newer release is.
+
+```bash
+sudo /opt/aurora-linux/aurora-util update-signatures --rollback
+sudo /opt/aurora-linux/aurora-util upgrade-aurora --rollback
+sudo systemctl restart aurora
+```
+
+`--clear-rejected` forgets the release the last `--rollback` removed, so that the next run installs it again.
+
+With `--detailed-exit-code`, a command that installed nothing (current, or rolled back before) exits with status 3 instead of 0. Errors exit with 1.
 
 ## Scheduled maintenance
 
-Install a cron job that updates the rules and restarts the service every night:
+Install a cron job that updates the rules every night:
 
 ```bash
 sudo /opt/aurora-linux/scripts/install-maintenance-cron.sh --schedule "17 3 * * *"
@@ -147,7 +177,42 @@ sudo /opt/aurora-linux/scripts/install-maintenance-cron.sh --schedule "17 3 * * 
 
 Add `--enable-binary-upgrade` to also upgrade the `aurora` binary on every run. For a weekly upgrade instead, add a second cron line that sets `AURORA_MAINT_UPGRADE_BINARY=1` (see `deploy/templates/aurora-maintenance.cron.example`).
 
-The job lives in `/etc/cron.d/aurora-maintenance` and runs `/opt/aurora-linux/bin/aurora-maintenance.sh`. It logs to `/var/log/aurora-linux/maintenance.log`.
+The job lives in `/etc/cron.d/aurora-maintenance` and runs `/opt/aurora-linux/bin/aurora-maintenance.sh`. It logs to `/var/log/aurora-linux/maintenance.log`. Each run:
+
+1. waits a random delay of up to 30 minutes, so that hosts behind one address don't all query GitHub at the same minute. Then, if another run is active (a second cron line, a manual run), it waits for it to finish
+2. reads `GITHUB_TOKEN` from `/opt/aurora-linux/config/aurora.env` (if it is not set already) and passes it to `aurora-util`. Unauthenticated, GitHub allows 60 API requests per hour per address; a run that finds nothing new makes one per command
+3. runs `aurora-util update-signatures` and, if enabled, `upgrade-aurora`
+4. if neither installed anything, ends without restarting Aurora. It still checks that the service runs, and reports it if it doesn't
+5. otherwise restarts the service and checks that it keeps running: still active, with the same main PID and no automatic restart, for 30 seconds. The service has `Type=simple`, so `systemctl restart` and `systemctl is-active` succeed as soon as the process is started, before Aurora has loaded its rules
+6. if the service does not keep running, it restores the previous rules and restarts the service; if that doesn't help either, it also restores the previous binary. `aurora-util` does not install the version it rolled back again (see [Backups and rollback](#backups-and-rollback)). If restoring the binary is what helped, the new rules are not blamed: the next run installs them again
+
+The job does not roll back in two cases, because the update is not what failed:
+
+- The service could not be restarted at all. The new version stays installed, and the next run restarts and checks it.
+- The service was not running steadily before the update either.
+
+With `RefuseManualStop=yes` in the unit (see [Anti-tamper](anti-tamper.md)), systemd refuses `systemctl restart`. The job then sends Aurora SIGTERM and lets `Restart=always` start it again; Aurora reports that SIGTERM as a medium tamper alert. Without `Restart=always`, the job can't restart Aurora and asks you to.
+
+If a run is interrupted after installing something but before its check (a reboot, the job killed), the next run restarts the service and checks that version, even if nothing new is available.
+
+A run that fails, rolls back or cannot update exits with status 1 and also logs the error to syslog (tag `aurora-maintenance`). Only a successful run logs `maintenance complete`. The lock file that keeps runs apart is `/run/aurora-maintenance.lock`.
+
+| Installer option | Variable | Default |
+|---|---|---|
+| `--max-delay <seconds>` | `AURORA_MAINT_MAX_DELAY` | 1800 (0 disables the delay) |
+| `--settle-seconds <seconds>` | `AURORA_MAINT_SETTLE_SECONDS` | 30 |
+| `--keep-backups <n>` | `AURORA_MAINT_KEEP_BACKUPS` | 3 |
+| `--enable-binary-upgrade` | `AURORA_MAINT_UPGRADE_BINARY=1` | off |
+| | `AURORA_MAINT_RULES_DIR` | `/opt/aurora-linux/sigma-rules/rules/linux` |
+| | `AURORA_MAINT_BACKUP_DIR` | `/opt/aurora-linux/backup` |
+| | `AURORA_MAINT_ENV_FILE` | `/opt/aurora-linux/config/aurora.env` |
+
+The variables override the installer's settings for one run. To test the job without the delay:
+
+```bash
+sudo AURORA_MAINT_MAX_DELAY=0 /opt/aurora-linux/bin/aurora-maintenance.sh
+tail -n 30 /var/log/aurora-linux/maintenance.log
+```
 
 ## Profiling
 

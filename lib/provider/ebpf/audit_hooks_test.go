@@ -23,6 +23,9 @@ func testRegistry(entries map[uint32]watchEntry, aliases ...pathAlias) *watchReg
 	r := newWatchRegistry(newWatchSet(defaultAuditWatches), nil, nil)
 	r.entries = entries
 	r.aliases = aliases
+	// The entries name files that need not exist here: treat every watched
+	// name as still belonging to its inode.
+	r.namesInode = func(*watchRegistry, watchEntry) bool { return true }
 	return r
 }
 
@@ -50,6 +53,130 @@ func TestHookInodeHitUsesWatchedName(t *testing.T) {
 	// Read access does not satisfy a write/attr watch.
 	if ev := auditRecordsForHook(hookEvent(hookOpOpen, 7, "/etc/ld.so.preload", permRead), execProc("/bin/sh", "sh", 0), ws, reg, nil); len(ev) != 0 {
 		t.Fatalf("read of a wa-watched file produced %v", names(ev))
+	}
+}
+
+// fileWatchRegistry registers a watch on each path (real files) and returns
+// the registry and the watch id per path.
+func fileWatchRegistry(t *testing.T, paths ...string) (*watchSet, *watchRegistry, map[string]uint32) {
+	t.Helper()
+	var rules []watchRule
+	for _, p := range paths {
+		rules = append(rules, watchRule{pattern: p, perms: permAll, key: "test_watch"})
+	}
+	ws := newWatchSet(rules)
+	reg := newWatchRegistry(ws, nil, nil)
+	reg.sync()
+	ids := map[string]uint32{}
+	for id, e := range reg.entries {
+		if e.flags&wFile != 0 {
+			ids[e.path] = id
+		}
+	}
+	for _, p := range paths {
+		if ids[p] == 0 {
+			t.Skipf("no inode watch for %s (mount table unavailable?)", p)
+		}
+	}
+	return ws, reg, ids
+}
+
+func refreshRequested(reg *watchRegistry) bool {
+	select {
+	case <-reg.refresh:
+		return true
+	default:
+		return false
+	}
+}
+
+// After `userdel -r`, files such as /etc/group+ reused the inode numbers of
+// the deleted dotfiles and were reported as /home/<user>/.bashrc: an inode
+// hit is only named after the watched file while that name still is the
+// inode.
+func TestInodeHitOnDeletedNameIsNotNamedAfterIt(t *testing.T) {
+	dir := t.TempDir()
+	watched := filepath.Join(dir, ".bashrc")
+	if err := os.WriteFile(watched, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws, reg, ids := fileWatchRegistry(t, watched)
+	id := ids[watched]
+	proc := execProc("/usr/sbin/userdel", "userdel", 0)
+
+	// Another name of the watched inode is still the watched file.
+	alias := filepath.Join(dir, "alias")
+	if err := os.Link(watched, alias); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(names(auditRecordsForHook(hookEvent(hookOpOpen, id, alias, permWrite), proc, ws, reg, nil)), ","); got != watched+"|NORMAL" {
+		t.Fatalf("alias records = %q", got)
+	}
+	// setattr events carry no path: the record is named after the watch.
+	if got := strings.Join(names(auditRecordsForHook(hookEvent(hookOpSetattr, id, "", permAttr), proc, ws, reg, nil)), ","); got != watched+"|NORMAL" {
+		t.Fatalf("setattr records = %q", got)
+	}
+	if refreshRequested(reg) {
+		t.Fatal("a valid watch must not request a re-sync")
+	}
+
+	// The watched name is deleted; its inode number reaches another file.
+	if err := os.Remove(watched); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "group+")
+	if ev := auditRecordsForHook(hookEvent(hookOpOpen, id, other, permWrite), proc, ws, reg, nil); len(ev) != 0 {
+		t.Fatalf("stale inode hit named after the deleted file: %v", names(ev))
+	}
+	if !refreshRequested(reg) {
+		t.Fatal("a stale inode hit must request a re-sync")
+	}
+	if ev := auditRecordsForHook(hookEvent(hookOpSetattr, id, "", permAttr), proc, ws, reg, nil); len(ev) != 0 {
+		t.Fatalf("stale setattr hit named after the deleted file: %v", names(ev))
+	}
+	// An event that used the watched name itself (the file was deleted
+	// before userland saw the event) is still reported.
+	if got := strings.Join(names(auditRecordsForHook(hookEvent(hookOpOpen, id, watched, permWrite), proc, ws, reg, nil)), ","); got != watched+"|NORMAL" {
+		t.Fatalf("write through the watched name = %q", got)
+	}
+}
+
+func TestInodeHitAfterRenameAwayUsesNewName(t *testing.T) {
+	dir := t.TempDir()
+	watched := filepath.Join(dir, "sudoers-x")
+	if err := os.WriteFile(watched, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws, reg, ids := fileWatchRegistry(t, watched)
+	id := ids[watched]
+	proc := execProc("/bin/sh", "sh", 0)
+
+	moved := filepath.Join(dir, "moved")
+	if err := os.Rename(watched, moved); err != nil {
+		t.Fatal(err)
+	}
+	if ev := auditRecordsForHook(hookEvent(hookOpOpen, id, moved, permWrite), proc, ws, reg, nil); len(ev) != 0 {
+		t.Fatalf("write to the renamed file named after its old name: %v", names(ev))
+	}
+	// A new file under the watched name is another inode.
+	if err := os.WriteFile(watched, []byte("y"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ev := auditRecordsForHook(hookEvent(hookOpOpen, id, moved, permWrite), proc, ws, reg, nil); len(ev) != 0 {
+		t.Fatalf("old inode named after the recreated file: %v", names(ev))
+	}
+}
+
+func TestIsRemovalOp(t *testing.T) {
+	for _, op := range []uint32{auditOpRmdir, auditOpUnlink, auditOpUnlinkat, auditOpRename, auditOpRenameat, auditOpRenameat2} {
+		if !isRemovalOp(op) {
+			t.Fatalf("op %d is a removal", op)
+		}
+	}
+	for _, op := range []uint32{auditOpOpenat, auditOpMkdir, auditOpLink, auditOpChmod, auditOpConnect} {
+		if isRemovalOp(op) {
+			t.Fatalf("op %d is not a removal", op)
+		}
 	}
 }
 

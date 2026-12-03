@@ -99,6 +99,9 @@ const tamperPinDir = "/sys/fs/bpf/aurora"
 type TamperSensor struct {
 	pid       uint32
 	bootNanos int64
+	// manager is the tgid (root pid namespace) of Aurora's parent, the
+	// service manager when Aurora runs as a service; 0 if unknown.
+	manager uint32
 
 	mon      *ebpf.Collection
 	monLinks []link.Link
@@ -188,6 +191,21 @@ func NewTamperSensor(pid uint32, enforce bool) (*TamperSensor, error) {
 		}
 	}
 	return s, nil
+}
+
+// SetServiceManager sets the tgid (root pid namespace) of Aurora's parent
+// process. Stops and cgroup writes by it, as by pid 1, are rated as the
+// service manager's, like the enforcement hooks' trusted actor. Call it
+// before Run.
+func (s *TamperSensor) SetServiceManager(pid uint32) {
+	if pid > 1 {
+		s.manager = pid
+	}
+}
+
+// fromServiceManager reports whether pid is pid 1 or Aurora's parent.
+func (s *TamperSensor) fromServiceManager(pid uint32) bool {
+	return pid == 1 || (s.manager != 0 && pid == s.manager)
 }
 
 // Enforcing reports whether the BPF-LSM deny hooks are active.
@@ -568,9 +586,9 @@ func (s *TamperSensor) buildAlert(e *bpfTamperEvent, blocked bool) TamperAlert {
 		a.Kind = "signal"
 		f["signal"] = signalName(e.Arg)
 		switch {
-		case e.Pid == 1 && e.Arg == 15:
+		case s.fromServiceManager(e.Pid) && e.Arg == 15:
 			a.Severity = SeverityMedium
-			a.Message = "Aurora is being stopped by the service manager (SIGTERM from pid 1)"
+			a.Message = fmt.Sprintf("Aurora is being stopped by the service manager (SIGTERM from %s, pid %d)", comm, e.Pid)
 		case harmlessSignal(e.Arg):
 			a.Severity = SeverityMedium
 			a.Message = fmt.Sprintf("%s (pid %d) %s to send %s to Aurora", comm, e.Pid, verb, signalName(e.Arg))
@@ -608,6 +626,12 @@ func (s *TamperSensor) buildAlert(e *bpfTamperEvent, blocked bool) TamperAlert {
 			f["path"] = p
 		}
 		a.Message = fmt.Sprintf("%s (pid %d) %s to write Aurora's control file %s (kill/freeze/limit)", comm, e.Pid, verb, p)
+		if s.fromServiceManager(e.Pid) {
+			// systemd writes cgroup.freeze (to thaw the unit) on every stop
+			// and restart, and limits on daemon-reload or set-property.
+			a.Severity = SeverityMedium
+			a.Message = fmt.Sprintf("the service manager %s (pid %d) wrote Aurora's control file %s, as it does when it stops, restarts, freezes or reconfigures the service", comm, e.Pid, p)
+		}
 	case tkBPFMgmt:
 		a.Kind = "bpf-management"
 		f["bpf_cmd"] = bpfCmdName2(e.Arg)

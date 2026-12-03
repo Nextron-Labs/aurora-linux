@@ -132,6 +132,30 @@ func TestTamperAlertClassification(t *testing.T) {
 	if a := s.buildAlert(e, false); a.Severity != SeverityMedium {
 		t.Fatalf("systemd SIGTERM severity = %s", a.Severity)
 	}
+	// A service manager in a container is not pid 1: it is Aurora's parent.
+	s.SetServiceManager(4300)
+	e = &bpfTamperEvent{Kind: tkSignal, Pid: 4300, Arg: 15}
+	copy(e.Comm[:], "systemd")
+	if a := s.buildAlert(e, false); a.Severity != SeverityMedium || !strings.Contains(a.Message, "service manager") {
+		t.Fatalf("SIGTERM from the parent: %+v", a)
+	}
+	e = &bpfTamperEvent{Kind: tkSignal, Pid: 4301, Arg: 15}
+	if a := s.buildAlert(e, false); a.Severity != SeverityCritical {
+		t.Fatalf("SIGTERM from another process: severity = %s, want critical", a.Severity)
+	}
+	// systemd thaws the unit (writes cgroup.freeze) on every stop and restart.
+	for _, pid := range []uint32{1, 4300} {
+		e = &bpfTamperEvent{Kind: tkControlWrite, Pid: pid}
+		copy(e.Path[:], "/sys/fs/cgroup/system.slice/aurora.service/cgroup.freeze")
+		if a := s.buildAlert(e, false); a.Severity != SeverityMedium || !strings.Contains(a.Message, "service manager") {
+			t.Fatalf("control-file write by the service manager (pid %d): %+v", pid, a)
+		}
+	}
+	e = &bpfTamperEvent{Kind: tkControlWrite, Pid: 4242}
+	copy(e.Path[:], "/sys/fs/cgroup/system.slice/aurora.service/cgroup.freeze")
+	if a := s.buildAlert(e, false); a.Severity != SeverityCritical {
+		t.Fatalf("control-file write by another process: severity = %s, want critical", a.Severity)
+	}
 	// LSM stream: kinds are mapped before buildAlert; reports blocked=true.
 	e = &bpfTamperEvent{Kind: lsmKinds[3], Pid: 9, Arg: 30}
 	a = s.buildAlert(e, true)
@@ -308,7 +332,7 @@ func TestIdentityCachePrefersExactMatchOverProc(t *testing.T) {
 	}
 }
 
-func TestCanarySpawnWindowAndStage2Proof(t *testing.T) {
+func TestCanarySpawnWindowAndExecProof(t *testing.T) {
 	c := &Canary{AuroraPid: 1000}
 	mk := func(src string, pid uint32, kv ...string) *fakeEvt {
 		f := enrichment.DataFieldsMap{}
@@ -330,15 +354,13 @@ func TestCanarySpawnWindowAndStage2Proof(t *testing.T) {
 	if c.Observe(mk(SourceProcessExec, 5, "ParentProcessId", "1", "CommandLine", "aurora __aurora_canary__")) {
 		t.Fatal("unrelated exec claimed during spawn")
 	}
-	// After registration, only the stage-2 exec proves the exec source.
+	// After registration, either exec of the helper proves the exec source:
+	// its start (if it arrives late) or its re-exec.
 	c.spawning = false
-	c.run = &canaryRun{pid: 4242, seen: map[string]bool{}}
-	c.Observe(mk(SourceProcessExec, 4242, "CommandLine", "aurora __aurora_canary__"))
-	if c.run.seen[SourceProcessExec] {
-		t.Fatal("stage-1 exec counted as proof")
-	}
-	c.Observe(mk(SourceProcessExec, 4242, "CommandLine", "aurora-canary "+CanaryStage2Arg))
-	if !c.run.seen[SourceProcessExec] {
-		t.Fatal("stage-2 exec not counted")
+	for _, cmdline := range []string{"aurora __aurora_canary__", "aurora-canary " + CanaryStage2Arg} {
+		c.run = &canaryRun{pid: 4242, seen: map[string]bool{}}
+		if !c.Observe(mk(SourceProcessExec, 4242, "CommandLine", cmdline)) || !c.run.seen[SourceProcessExec] {
+			t.Fatalf("exec %q of the helper not counted", cmdline)
+		}
 	}
 }

@@ -3,6 +3,8 @@ package agent
 import (
 	"fmt"
 	"strings"
+
+	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 )
 
 // Parameters holds all configuration options for the agent.
@@ -60,13 +62,20 @@ type Parameters struct {
 	// CorrelationCacheSize is the LRU cache size for parent process correlation.
 	CorrelationCacheSize int
 
+	// CorrelationCacheMB is the memory budget of the parent process cache in
+	// MiB. Least recently used entries are evicted beyond it, whatever
+	// CorrelationCacheSize allows.
+	CorrelationCacheMB int
+
 	// ThrottleRate is the max Sigma matches per rule per second.
 	ThrottleRate float64
 
 	// ThrottleBurst is the burst size for the per-rule throttle.
 	ThrottleBurst int
 
-	// MinLevel is the minimum Sigma rule level loaded at initialization.
+	// MinLevel is the minimum Sigma rule level loaded at initialization. The
+	// default, medium, leaves out informational and low rules, which on a busy
+	// host produce most of the matches.
 	MinLevel string
 
 	// Verbose enables debug-level logging.
@@ -97,9 +106,15 @@ type Parameters struct {
 	// BPF-LSM deny hooks; blocks other tracing eBPF tools) or "off".
 	TamperProtection string
 
-	// StrictRules makes startup fail if any Sigma rule cannot be loaded or can
-	// never match on this host (its logsource is not collected).
+	// StrictRules makes startup fail if a Sigma rule cannot be loaded, or if
+	// its logsource is collected but it can never match. Rules for a logsource
+	// this host does not collect do not count.
 	StrictRules bool
+
+	// DryRun loads the Sigma rules and IOC files, reports what loaded, and
+	// exits without loading eBPF programs, opening outputs or collecting
+	// events. It fails if a rule or an IOC line cannot be loaded.
+	DryRun bool
 
 	// AuditMode selects where auditd-compatible records (the input of the
 	// SigmaHQ linux/auditd rules) come from:
@@ -153,9 +168,10 @@ func DefaultParameters() Parameters {
 		Version:              DefaultVersion,
 		RingBufSizePages:     2048, // 8 MB
 		CorrelationCacheSize: 16384,
+		CorrelationCacheMB:   int(enrichment.DefaultCorrelationCacheBytes >> 20),
 		ThrottleRate:         1.0,
 		ThrottleBurst:        5,
-		MinLevel:             "info",
+		MinLevel:             "medium",
 		StatsInterval:        60,
 		SigmaNoCollapseWS:    true,
 	}

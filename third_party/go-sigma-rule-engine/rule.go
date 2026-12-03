@@ -1,3 +1,5 @@
+// Modified by Nextron Systems GmbH, 2026. Original: github.com/markuskont/go-sigma-rule-engine v0.3.0 (Apache-2.0). See README.md.
+
 package sigma
 
 import (
@@ -52,6 +54,13 @@ loop:
 	for i, path := range files {
 		data, err := ioutil.ReadFile(path)
 		if err != nil {
+			// Aurora patch: with skip, a file that cannot be read (a dangling
+			// symlink, a directory named *.yml) is skipped like invalid YAML.
+			// Upstream stopped loading all rules.
+			if skip {
+				errs = append(errs, ErrParseYaml{Path: path, Count: i, Err: err})
+				continue loop
+			}
 			return nil, err
 		}
 		var r Rule
@@ -70,9 +79,9 @@ loop:
 			Path:         path,
 			Rule:         r,
 			NoCollapseWS: noCollapseWS,
-			Multipart: func() bool {
-				return !bytes.HasPrefix(data, []byte("---")) && bytes.Contains(data, []byte("---"))
-			}(),
+			// Aurora patch: count real YAML documents instead of searching
+			// for "---" (URLs and block scalars may contain it).
+			Multipart: yamlDocumentCount(data) > 1,
 		})
 	}
 	return rules, func() error {
@@ -123,24 +132,61 @@ type Results []Result
 // NewRuleFileList finds all yaml files from defined root directories
 // Subtree is scanned recursively
 // No file validation, other than suffix matching
+//
+// Aurora patch: an entry below a root that cannot be read no longer stops the
+// search, and no longer panics when its Lstat failed (upstream called
+// info.IsDir() on a nil info). A "*yml" entry is returned anyway, so that
+// NewRuleList reports it. A directory that cannot be listed is returned in an
+// ErrBulkReadDir together with the files that were found. A root that cannot
+// be read is still an error.
 func NewRuleFileList(dirs []string) ([]string, error) {
 	if len(dirs) == 0 {
 		return nil, errors.New("rule directories undefined")
 	}
 	out := make([]string, 0)
+	var unreadable []ErrReadDir
 	for _, dir := range dirs {
 		if err := filepath.Walk(dir, func(
 			path string,
 			info os.FileInfo,
 			err error,
 		) error {
+			if err != nil {
+				switch {
+				case path == dir:
+					return err
+				case info != nil && info.IsDir():
+					unreadable = append(unreadable, ErrReadDir{Path: path, Err: err})
+				case strings.HasSuffix(path, "yml"):
+					out = append(out, path)
+				}
+				return nil
+			}
 			if !info.IsDir() && strings.HasSuffix(path, "yml") {
 				out = append(out, path)
 			}
-			return err
+			return nil
 		}); err != nil {
 			return out, err
 		}
 	}
+	if len(unreadable) > 0 {
+		return out, ErrBulkReadDir{Errs: unreadable}
+	}
 	return out, nil
+}
+
+// yamlDocumentCount returns the number of non-empty YAML documents in data.
+func yamlDocumentCount(data []byte) int {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	n := 0
+	for {
+		var v interface{}
+		if err := dec.Decode(&v); err != nil {
+			return n
+		}
+		if v != nil {
+			n++
+		}
+	}
 }

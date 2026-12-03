@@ -14,6 +14,14 @@ RSYSLOG_TEMPLATE_SOURCE="${SOURCE_ROOT}/deploy/templates/rsyslog-aurora.conf.exa
 CRON_TEMPLATE_SOURCE="${SOURCE_ROOT}/deploy/templates/aurora-maintenance.cron.example"
 FILENAME_IOC_SOURCE="${SOURCE_ROOT}/resources/iocs/filename-iocs.txt"
 C2_IOC_SOURCE="${SOURCE_ROOT}/resources/iocs/c2-iocs.txt"
+# A release package keeps the env file and its template in config/; a source
+# checkout keeps them in deploy/.
+if [[ ! -f "${ENV_SOURCE}" && -f "${SOURCE_ROOT}/config/aurora.env" ]]; then
+	ENV_SOURCE="${SOURCE_ROOT}/config/aurora.env"
+fi
+if [[ ! -f "${ENV_TEMPLATE_SOURCE}" && -f "${SOURCE_ROOT}/config/aurora.env.example" ]]; then
+	ENV_TEMPLATE_SOURCE="${SOURCE_ROOT}/config/aurora.env.example"
+fi
 RULES_SOURCE_DIR=""
 SKIP_SIGNATURE_UPDATE=0
 FORCE_ENV=0
@@ -32,7 +40,8 @@ Options:
   --aurora-binary <path>      Path to aurora binary (default: <script-root>/../aurora)
   --aurora-util-binary <path> Path to aurora-util binary (default: <script-root>/../aurora-util)
   --rules-source <path>       Local Sigma rules source to copy (rules/linux or parent)
-  --skip-signature-update     Do not run aurora-util update-signatures after install
+  --skip-signature-update     Do not download the latest SigmaHQ release; use the rules
+                              already installed or the ones bundled with the package
   --force-env                 Overwrite existing /opt/aurora-linux/config/aurora.env
   --skip-deps                 Skip distro dependency installation
   --disable-service           Do not enable service at boot
@@ -246,16 +255,51 @@ sync_local_rules() {
 	log "installed local Sigma rules into ${target}"
 }
 
+# update_signatures_remote installs the latest SigmaHQ release. It fails if
+# the update is skipped or does not succeed, so the caller can fall back to the
+# rules bundled with the package.
 update_signatures_remote() {
 	if [[ "${SKIP_SIGNATURE_UPDATE}" -eq 1 ]]; then
 		log "signature update skipped (--skip-signature-update)"
-		return
+		return 1
 	fi
 	if [[ ! -x "${INSTALL_ROOT}/aurora-util" ]]; then
 		warn "cannot update signatures: ${INSTALL_ROOT}/aurora-util not present"
+		return 1
+	fi
+	if ! "${INSTALL_ROOT}/aurora-util" update-signatures --rules-dir "${INSTALL_ROOT}/sigma-rules/rules/linux"; then
+		warn "signature update failed"
+		return 1
+	fi
+}
+
+# has_rules succeeds if dir contains at least one Sigma rule file.
+has_rules() {
+	[[ -d "$1" ]] && [[ -n "$(find "$1" -type f \( -name '*.yml' -o -name '*.yaml' \) -print -quit 2>/dev/null)" ]]
+}
+
+# install_rules installs --rules-source if given. Otherwise it installs the
+# latest SigmaHQ release and, if that is skipped or fails, keeps the rules
+# already installed or installs the ones bundled with the package.
+install_rules() {
+	local target="${INSTALL_ROOT}/sigma-rules/rules/linux"
+	local bundled="${SOURCE_ROOT}/sigma-rules"
+
+	if [[ -n "${RULES_SOURCE_DIR}" ]]; then
+		sync_local_rules "${RULES_SOURCE_DIR}"
 		return
 	fi
-	"${INSTALL_ROOT}/aurora-util" update-signatures --rules-dir "${INSTALL_ROOT}/sigma-rules/rules/linux"
+	if update_signatures_remote; then
+		return
+	fi
+	if has_rules "${target}"; then
+		log "keeping the Sigma rules already installed in ${target}"
+	elif has_rules "${bundled}/rules/linux"; then
+		sync_local_rules "${bundled}"
+		log "installed the Sigma rules bundled with the package; run aurora-util update-signatures later for the latest release"
+	else
+		die "no Sigma rules installed in ${target}: give --rules-source or allow the signature update"
+	fi
 }
 
 enable_and_start_service() {
@@ -286,11 +330,7 @@ main() {
 	install_deps "${os_family}"
 	install_files
 
-	if [[ -n "${RULES_SOURCE_DIR}" ]]; then
-		sync_local_rules "${RULES_SOURCE_DIR}"
-	else
-		update_signatures_remote
-	fi
+	install_rules
 
 	enable_and_start_service
 

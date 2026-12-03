@@ -696,7 +696,7 @@ func TestInstallBinaryWithBackupNewInstall(t *testing.T) {
 
 	os.WriteFile(srcPath, []byte("new-binary"), 0755)
 
-	backupPath, err := installBinaryWithBackup(srcPath, installPath)
+	backupPath, err := installBinaryWithBackup(srcPath, installPath, filepath.Join(tmpDir, "backup"), nil)
 	if err != nil {
 		t.Fatalf("error = %v", err)
 	}
@@ -715,16 +715,20 @@ func TestInstallBinaryWithBackupExistingBinary(t *testing.T) {
 	tmpDir := t.TempDir()
 	srcPath := filepath.Join(tmpDir, "aurora-new")
 	installPath := filepath.Join(tmpDir, "aurora")
+	backupDir := filepath.Join(tmpDir, "backup")
 
 	os.WriteFile(installPath, []byte("old-binary"), 0755)
 	os.WriteFile(srcPath, []byte("new-binary"), 0755)
 
-	backupPath, err := installBinaryWithBackup(srcPath, installPath)
+	backupPath, err := installBinaryWithBackup(srcPath, installPath, backupDir, nil)
 	if err != nil {
 		t.Fatalf("error = %v", err)
 	}
 	if backupPath == "" {
 		t.Fatal("expected backup path for existing binary")
+	}
+	if filepath.Dir(filepath.Dir(backupPath)) != backupDir {
+		t.Fatalf("backup %q is not in %q", backupPath, backupDir)
 	}
 
 	// Verify new binary installed
@@ -738,13 +742,16 @@ func TestInstallBinaryWithBackupExistingBinary(t *testing.T) {
 	if string(backupContent) != "old-binary" {
 		t.Fatalf("backup content = %q, want old-binary", backupContent)
 	}
+	if _, err := os.Stat(installPath + ".new"); !os.IsNotExist(err) {
+		t.Fatalf("staged binary left behind: %v", err)
+	}
 }
 
 // ---------------------------------------------------------------------------
-// replaceDirectoryWithBackup
+// installRulesWithBackup
 // ---------------------------------------------------------------------------
 
-func TestReplaceDirectoryWithBackupNewDir(t *testing.T) {
+func TestInstallRulesWithBackupNewDir(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
 	srcDir := filepath.Join(tmpDir, "source")
@@ -753,7 +760,7 @@ func TestReplaceDirectoryWithBackupNewDir(t *testing.T) {
 	os.MkdirAll(srcDir, 0755)
 	os.WriteFile(filepath.Join(srcDir, "rule.yml"), []byte("rule"), 0644)
 
-	backupPath, err := replaceDirectoryWithBackup(srcDir, targetDir)
+	backupPath, err := installRulesWithBackup(srcDir, targetDir, filepath.Join(tmpDir, "SOURCE.txt"), filepath.Join(tmpDir, "backup"))
 	if err != nil {
 		t.Fatalf("error = %v", err)
 	}
@@ -767,24 +774,30 @@ func TestReplaceDirectoryWithBackupNewDir(t *testing.T) {
 	}
 }
 
-func TestReplaceDirectoryWithBackupExistingDir(t *testing.T) {
+func TestInstallRulesWithBackupExistingDir(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
 	srcDir := filepath.Join(tmpDir, "source")
 	targetDir := filepath.Join(tmpDir, "target")
+	sourcePath := filepath.Join(tmpDir, "SOURCE.txt")
+	backupDir := filepath.Join(tmpDir, "backup")
 
 	os.MkdirAll(targetDir, 0755)
 	os.WriteFile(filepath.Join(targetDir, "old.yml"), []byte("old"), 0644)
+	os.WriteFile(sourcePath, []byte("release=old\n"), 0644)
 
 	os.MkdirAll(srcDir, 0755)
 	os.WriteFile(filepath.Join(srcDir, "new.yml"), []byte("new"), 0644)
 
-	backupPath, err := replaceDirectoryWithBackup(srcDir, targetDir)
+	backupPath, err := installRulesWithBackup(srcDir, targetDir, sourcePath, backupDir)
 	if err != nil {
 		t.Fatalf("error = %v", err)
 	}
 	if backupPath == "" {
 		t.Fatal("expected backup path")
+	}
+	if filepath.Dir(backupPath) != backupDir {
+		t.Fatalf("backup %q is not in %q", backupPath, backupDir)
 	}
 
 	// New content installed
@@ -792,11 +805,18 @@ func TestReplaceDirectoryWithBackupExistingDir(t *testing.T) {
 	if string(content) != "new" {
 		t.Fatalf("new content = %q", content)
 	}
+	if _, err := os.Stat(filepath.Join(targetDir, "old.yml")); !os.IsNotExist(err) {
+		t.Fatalf("old rule still installed: %v", err)
+	}
 
-	// Old content in backup
-	backupContent, _ := os.ReadFile(filepath.Join(backupPath, "old.yml"))
+	// Old content and the SOURCE.txt describing it in backup
+	backupContent, _ := os.ReadFile(filepath.Join(backupPath, "target", "old.yml"))
 	if string(backupContent) != "old" {
 		t.Fatalf("backup content = %q", backupContent)
+	}
+	savedSource, _ := os.ReadFile(filepath.Join(backupPath, "SOURCE.txt"))
+	if string(savedSource) != "release=old\n" {
+		t.Fatalf("backup SOURCE.txt = %q", savedSource)
 	}
 }
 
@@ -825,7 +845,7 @@ func TestFetchReleaseSuccess(t *testing.T) {
 func TestFetchReleaseInvalidRepo(t *testing.T) {
 	t.Parallel()
 	client := &http.Client{}
-	_, err := fetchRelease(context.Background(), client, "invalid", "latest", "")
+	_, err := fetchRelease(context.Background(), client, "", "invalid", "latest", "")
 	if err == nil || !strings.Contains(err.Error(), "invalid --repo") {
 		t.Fatalf("expected 'invalid --repo' error, got: %v", err)
 	}
@@ -1013,50 +1033,55 @@ func TestCopyDirRecursive(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// writeSignatureSourceMetadata
+// writeSignatureSource, signatureSourcePath
 // ---------------------------------------------------------------------------
 
-func TestWriteSignatureSourceMetadata(t *testing.T) {
+func TestWriteSignatureSource(t *testing.T) {
 	t.Parallel()
 	tmpDir := t.TempDir()
 	rulesDir := filepath.Join(tmpDir, "sigma-rules", "rules", "linux")
 	os.MkdirAll(rulesDir, 0755)
 
-	release := githubRelease{TagName: "v2024.01.01"}
-	metaPath, err := writeSignatureSourceMetadata(rulesDir, "SigmaHQ/sigma", release, "https://example.test/archive.tgz", "rules/linux")
-	if err != nil {
-		t.Fatalf("error = %v", err)
+	metaPath := signatureSourcePath(rulesDir)
+	if metaPath != filepath.Join(tmpDir, "sigma-rules", "SOURCE.txt") {
+		t.Fatalf("signatureSourcePath() = %q", metaPath)
 	}
-	if metaPath == "" {
-		t.Fatal("expected metadata path")
+	src := signatureSource{
+		Repo:         "https://github.com/SigmaHQ/sigma",
+		Release:      "v2024.01.01",
+		Archive:      "https://example.test/archive.tgz",
+		IncludedPath: "rules/linux",
+		RulesSHA256:  "abc",
+	}
+	if err := writeSignatureSource(metaPath, src); err != nil {
+		t.Fatalf("error = %v", err)
 	}
 
 	content, _ := os.ReadFile(metaPath)
 	s := string(content)
-	if !strings.Contains(s, "SigmaHQ/sigma") {
-		t.Fatalf("metadata missing repo: %s", s)
+	for _, want := range []string{
+		"repo=https://github.com/SigmaHQ/sigma\n",
+		"release=v2024.01.01\n",
+		"archive=https://example.test/archive.tgz\n",
+		"included_path=rules/linux\n",
+		"rules_sha256=abc\n",
+		"updated_at=",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("metadata missing %q: %s", want, s)
+		}
 	}
-	if !strings.Contains(s, "v2024.01.01") {
-		t.Fatalf("metadata missing release: %s", s)
-	}
-	if !strings.Contains(s, "included_path=rules/linux\n") {
-		t.Fatalf("metadata missing included path: %s", s)
+	got, ok := readSignatureSource(metaPath)
+	if !ok || got != src {
+		t.Fatalf("readSignatureSource() = %+v, %v, want %+v", got, ok, src)
 	}
 }
 
-func TestWriteSignatureSourceMetadataNoAncestor(t *testing.T) {
+func TestSignatureSourcePathNoAncestor(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
-	rulesDir := filepath.Join(tmpDir, "random-dir")
-	os.MkdirAll(rulesDir, 0755)
-
-	release := githubRelease{TagName: "v1.0"}
-	metaPath, err := writeSignatureSourceMetadata(rulesDir, "owner/repo", release, "https://example.test/a.tgz", "rules/linux")
-	if err != nil {
-		t.Fatalf("error = %v", err)
-	}
-	if metaPath != "" {
-		t.Fatalf("expected empty path when no sigma-rules ancestor, got %q", metaPath)
+	// Outside a sigma-rules directory, SOURCE.txt goes next to the rules.
+	if got := signatureSourcePath("/etc/aurora/rules"); got != "/etc/aurora/SOURCE.txt" {
+		t.Fatalf("signatureSourcePath() = %q", got)
 	}
 }
 

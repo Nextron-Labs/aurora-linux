@@ -271,9 +271,10 @@ detection:
 	}
 }
 
-// TestPipelineParentEnrichmentFromCorrelator verifies that process_creation
-// events populate the correlator cache and subsequent events get enriched
-// parent fields.
+// TestPipelineParentEnrichmentFromCorrelator verifies that a process_creation
+// event without parent fields gets them from the correlator cache. The eBPF
+// listener fills the cache when it parses an exec (TestExecEventsFeedParent-
+// Correlation in lib/provider/ebpf); the distributor only reads it.
 func TestPipelineParentEnrichmentFromCorrelator(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -313,7 +314,15 @@ detection:
 	dist := distributor.New(enricher, correlator)
 	dist.RegisterConsumer(sigmaConsumer)
 
-	// Event 1: parent process (python3) — populates correlator cache.
+	// The parent (python3) as the eBPF listener caches it at exec time.
+	correlator.Store(500, &enrichment.ProcessInfo{
+		PID:         500,
+		Image:       "/usr/bin/python3",
+		CommandLine: "python3 exploit.py",
+		User:        "www-data",
+	})
+
+	// Event 1: parent process (python3).
 	// Event 2: child process (sh) with ParentProcessId pointing to python3.
 	//   The child does NOT have ParentImage set — it should be enriched from cache.
 	replayPath := filepath.Join(tmpDir, "events.jsonl")
@@ -329,6 +338,10 @@ detection:
 
 	if sigmaConsumer.Matches() != 1 {
 		t.Fatalf("Sigma Matches() = %d, want 1 (parent enrichment should enable ParentImage match)", sigmaConsumer.Matches())
+	}
+	// The distributor does not store events a second time.
+	if correlator.Len() != 1 {
+		t.Fatalf("correlator holds %d entries after the pipeline, want only the parent", correlator.Len())
 	}
 
 	lines := decodeJSONLines(t, &sigmaOut)
@@ -441,12 +454,12 @@ func decodeJSONLines(t *testing.T, buf *bytes.Buffer) []map[string]interface{} {
 // panicConsumer always panics when handling an event.
 type panicConsumer struct{}
 
-func (p *panicConsumer) Name() string           { return "panic-consumer" }
-func (p *panicConsumer) Initialize() error       { return nil }
+func (p *panicConsumer) Name() string      { return "panic-consumer" }
+func (p *panicConsumer) Initialize() error { return nil }
 func (p *panicConsumer) HandleEvent(_ provider.Event) error {
 	panic("deliberate panic in consumer")
 }
-func (p *panicConsumer) Close() error            { return nil }
+func (p *panicConsumer) Close() error { return nil }
 
 // countConsumer counts events received.
 type countConsumer struct {

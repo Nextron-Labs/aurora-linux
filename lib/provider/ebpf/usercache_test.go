@@ -142,9 +142,9 @@ func TestUserCacheLRUEviction(t *testing.T) {
 	}
 
 	// Add more entries than capacity
-	cache.Lookup(0)             // root
-	cache.Lookup(65534)         // nobody (or numeric)
-	cache.Lookup(4294967290)    // non-existent (numeric)
+	cache.Lookup(0)          // root
+	cache.Lookup(65534)      // nobody (or numeric)
+	cache.Lookup(4294967290) // non-existent (numeric)
 
 	// The LRU cache should have evicted the oldest entry
 	// We're just verifying it doesn't panic and still returns sensible values

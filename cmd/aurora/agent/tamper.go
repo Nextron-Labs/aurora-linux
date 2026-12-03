@@ -3,13 +3,17 @@ package agent
 import (
 	"fmt"
 	"github.com/Nextron-Labs/aurora-linux/lib/consumer/sigma"
+	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	ebpfprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/ebpf"
 	log "github.com/sirupsen/logrus"
 )
@@ -32,7 +36,14 @@ const (
 	lossHighThreshold = 1000
 	// blindRestartAfter consecutive silent canary rounds make Aurora exit
 	// non-zero so the service manager restarts it with fresh eBPF programs.
+	// Inconclusive rounds (the canary could not exercise a source) do not
+	// count.
 	blindRestartAfter = 2
+	// canaryInconclusiveAfter consecutive inconclusive rounds for a source
+	// raise a canary-inconclusive alert, at most once per
+	// canaryInconclusiveInterval for that source.
+	canaryInconclusiveAfter    = 2
+	canaryInconclusiveInterval = time.Hour
 )
 
 // ResolveTamperMode returns the validated tamper protection mode.
@@ -62,33 +73,33 @@ type tamperGuard struct {
 
 // alert writes a tamper alert to the same sinks as Sigma matches.
 func (g *tamperGuard) alert(a ebpfprovider.TamperAlert) {
+	// Unknown severities alert as high, as before.
+	level, ok := logging.ParseAlertLevel(a.Severity)
+	if !ok {
+		level = logging.LevelHigh
+	}
 	fields := log.Fields{
 		"alert_type":      "tamper",
 		"tamper_kind":     a.Kind,
 		"tamper_severity": a.Severity,
-		"timestamp":       a.Time.Format(time.RFC3339Nano),
+		logging.LevelKey:  level,
 	}
 	for k, v := range a.Fields {
 		if k == "actor_cmdline" {
 			v = sigma.SanitizeCmdline(v) // never log secrets passed on a command line
 		}
-		fields[k] = v
+		logging.AddEventField(fields, k, v)
 	}
-	level := log.ErrorLevel
-	switch a.Severity {
-	case ebpfprovider.SeverityInfo:
-		level = log.InfoLevel
-	case ebpfprovider.SeverityMedium:
-		level = log.WarnLevel
-	}
-	entry := log.Entry{Logger: g.logger, Data: fields}
-	entry.Log(level, "Aurora tamper alert: "+a.Message)
+	entry := log.Entry{Logger: g.logger, Data: fields, Time: a.Time}
+	entry.Log(level.LogLevel(), "Aurora tamper alert: "+a.Message)
 }
 
 // startTamperProtection hardens the process and starts the sensors. It never
 // fails startup: problems are logged and the available layers keep running.
-// hostPID is Aurora's pid as the kernel sees it (root pid namespace).
-func (a *Agent) startTamperProtection(mode string, logger *log.Logger, hostPID uint32) {
+// hostPID is Aurora's pid as the kernel sees it (root pid namespace), managerPID
+// its parent's (the service manager's when Aurora runs as a service; 0 if
+// unknown).
+func (a *Agent) startTamperProtection(mode string, logger *log.Logger, hostPID, managerPID uint32) {
 	if mode == TamperOff {
 		return
 	}
@@ -102,10 +113,15 @@ func (a *Agent) startTamperProtection(mode string, logger *log.Logger, hostPID u
 
 	g := &tamperGuard{
 		logger: logger,
-		canary: &ebpfprovider.Canary{AuroraPid: hostPID},
+		// The probe file goes to Aurora's runtime directory (writable for the
+		// daemon: systemd's RuntimeDirectory), else to the temp directory.
+		canary: &ebpfprovider.Canary{AuroraPid: hostPID, ProbeDirs: canaryProbeDirs()},
 		state:  ebpfprovider.RunState{Path: tamperStatePath},
 		stop:   make(chan struct{}),
-		exit:   os.Exit,
+		exit: func(code int) {
+			a.closeNetworkSinks() // the blind-source alert is still queued
+			os.Exit(code)
+		},
 	}
 	prev := g.state.Begin()
 
@@ -113,6 +129,7 @@ func (a *Agent) startTamperProtection(mode string, logger *log.Logger, hostPID u
 	if err != nil {
 		log.WithError(err).Warn("Tamper sensor unavailable; signal/ptrace/bpf tamper detection disabled")
 	} else {
+		sensor.SetServiceManager(managerPID)
 		g.sensor = sensor
 		if mode == TamperEnforce {
 			if e := sensor.EnforceError(); e != nil {
@@ -232,6 +249,16 @@ func (g *tamperGuard) lossLoop(l *ebpfprovider.Listener) {
 	}
 }
 
+// canaryProbeDirs returns where the canary helper creates its probe file:
+// the runtime directory of the tamper state, then the temp directory.
+func canaryProbeDirs() []string {
+	dirs := []string{filepath.Dir(tamperStatePath)}
+	if tmp := filepath.Clean(os.TempDir()); tmp != dirs[0] {
+		dirs = append(dirs, tmp)
+	}
+	return dirs
+}
+
 func (g *tamperGuard) canaryLoop(l *ebpfprovider.Listener) {
 	defer g.wg.Done()
 	select {
@@ -239,58 +266,22 @@ func (g *tamperGuard) canaryLoop(l *ebpfprovider.Listener) {
 		return
 	case <-time.After(10 * time.Second):
 	}
-	silent := map[string]int{}
+	tr := newCanaryTracker()
 	t := time.NewTicker(canaryInterval)
 	defer t.Stop()
 	for {
 		lostBefore := l.LostEvents()
-		res, err := g.canary.Check(l.ActiveSources(), canaryTimeout, canaryMaxBacklog, l.SourceProgress, g.stop)
-		missing := res.Missing
+		sources := l.ActiveSources()
+		res, err := g.canary.Check(sources, canaryTimeout, canaryMaxBacklog, l.SourceProgress, g.stop)
 		lossy := l.LostEvents() != lostBefore
-		if err == nil && len(res.Lagging) > 0 {
-			// Not blind: the reader is still working through older events.
-			// Detection is delayed, which matters, but restarting would
-			// only make it worse.
-			g.alert(ebpfprovider.TamperAlert{
-				Time: time.Now(), Kind: "pipeline-lag", Severity: ebpfprovider.SeverityHigh,
-				Message: fmt.Sprintf("event processing is more than %s behind for %v: detections are delayed (host overloaded or event flood)",
-					canaryMaxBacklog, res.Lagging),
-				Fields: map[string]string{"event_sources": fmt.Sprint(res.Lagging)},
-			})
+		alerts, restart := tr.round(sources, res, err, lossy, time.Now())
+		for _, a := range alerts {
+			g.alert(a)
 		}
-		switch {
-		case err != nil:
-			log.WithError(err).Debug("Tamper canary could not run")
-		case len(missing) > 0 && lossy:
-			// Kernel events were dropped during the round (flood): the
-			// canary may have been among them. Report, but do not treat it
-			// as proof of blinding (an event flood must not be able to
-			// force restart loops). event-loss alerts cover the flood.
-			log.WithField("missing", missing).Debug("Tamper canary inconclusive: events were lost during the round")
-		default:
-			if len(missing) == 0 && len(res.Lagging) == 0 {
-				log.WithField("sources", l.ActiveSources()).Debug("Tamper canary passed")
-			}
-			now := map[string]bool{}
-			for _, s := range missing {
-				now[s] = true
-				silent[s]++
-				g.alert(ebpfprovider.TamperAlert{
-					Time: time.Now(), Kind: "blind-source", Severity: ebpfprovider.SeverityCritical,
-					Message: fmt.Sprintf("event source %s delivered no canary event: monitoring is blind (eBPF program detached or altered?)", s),
-					Fields:  map[string]string{"event_source": s, "consecutive_failures": fmt.Sprint(silent[s])},
-				})
-				if silent[s] >= blindRestartAfter {
-					log.Error("Event source still blind; exiting so the service manager can restart Aurora with fresh eBPF programs")
-					g.state.SelfExit("blind-source")
-					g.exit(75)
-				}
-			}
-			for s := range silent {
-				if !now[s] {
-					delete(silent, s)
-				}
-			}
+		if restart {
+			log.Error("Event source still blind; exiting so the service manager can restart Aurora with fresh eBPF programs")
+			g.state.SelfExit("blind-source")
+			g.exit(75)
 		}
 		select {
 		case <-g.stop:
@@ -298,6 +289,119 @@ func (g *tamperGuard) canaryLoop(l *ebpfprovider.Listener) {
 		case <-t.C:
 		}
 	}
+}
+
+// canaryTracker turns canary rounds into alerts and the decision to restart.
+type canaryTracker struct {
+	silent     map[string]int       // consecutive rounds a source was blind
+	unverified map[string]int       // consecutive inconclusive rounds per source
+	warned     map[string]time.Time // last canary-inconclusive alert per source
+}
+
+func newCanaryTracker() *canaryTracker {
+	return &canaryTracker{silent: map[string]int{}, unverified: map[string]int{}, warned: map[string]time.Time{}}
+}
+
+// round evaluates one canary round over sources. err means the round could
+// not run at all; lossy that kernel events were dropped during it. It returns
+// the alerts to raise and whether Aurora must exit so the service manager
+// restarts it with fresh eBPF programs.
+func (t *canaryTracker) round(sources []string, res ebpfprovider.CanaryResult, err error, lossy bool,
+	now time.Time) (alerts []ebpfprovider.TamperAlert, restart bool) {
+	if err != nil {
+		// Nothing was exercised: no source can be verified this round.
+		res = ebpfprovider.CanaryResult{Inconclusive: map[string]string{}}
+		for _, s := range sources {
+			res.Inconclusive[s] = "the canary helper could not be run: " + err.Error()
+		}
+	}
+	if len(res.Lagging) > 0 {
+		// Not blind: the reader is still working through older events.
+		// Detection is delayed, which matters, but restarting would only
+		// make it worse.
+		alerts = append(alerts, ebpfprovider.TamperAlert{
+			Time: now, Kind: "pipeline-lag", Severity: ebpfprovider.SeverityHigh,
+			Message: fmt.Sprintf("event processing is more than %s behind for %v: detections are delayed (host overloaded or event flood)",
+				canaryMaxBacklog, res.Lagging),
+			Fields: map[string]string{"event_sources": fmt.Sprint(res.Lagging)},
+		})
+	}
+	alerts = append(alerts, t.inconclusive(res.Inconclusive, now)...)
+
+	missing := res.Missing
+	if len(missing) > 0 && lossy {
+		// Kernel events were dropped during the round (flood): the canary
+		// may have been among them. Report, but do not treat it as proof of
+		// blinding (an event flood must not be able to force restart
+		// loops). event-loss alerts cover the flood.
+		log.WithField("missing", missing).Debug("Tamper canary inconclusive: events were lost during the round")
+		return alerts, false
+	}
+	if len(missing) == 0 && len(res.Lagging) == 0 && len(res.Inconclusive) == 0 {
+		log.WithField("sources", sources).Debug("Tamper canary passed")
+	}
+	blind := map[string]bool{}
+	for _, s := range missing {
+		blind[s] = true
+		t.silent[s]++
+		alerts = append(alerts, ebpfprovider.TamperAlert{
+			Time: now, Kind: "blind-source", Severity: ebpfprovider.SeverityCritical,
+			Message: fmt.Sprintf("event source %s delivered no canary event: monitoring is blind (eBPF program detached or altered?)", s),
+			Fields:  map[string]string{"event_source": s, "consecutive_failures": fmt.Sprint(t.silent[s])},
+		})
+		if t.silent[s] >= blindRestartAfter {
+			restart = true
+		}
+	}
+	// A verified source ends its streak; an inconclusive round neither
+	// extends nor ends it.
+	for s := range t.silent {
+		if _, unverified := res.Inconclusive[s]; !blind[s] && !unverified {
+			delete(t.silent, s)
+		}
+	}
+	return alerts, restart
+}
+
+// inconclusive tracks sources the canary could not verify. Repeated
+// inconclusive rounds raise a medium alert naming the cause (rate-limited):
+// no evidence of tampering, but a blinded source would go unnoticed.
+func (t *canaryTracker) inconclusive(causes map[string]string, now time.Time) []ebpfprovider.TamperAlert {
+	for s := range t.unverified {
+		if _, ok := causes[s]; !ok {
+			delete(t.unverified, s)
+		}
+	}
+	due := map[string][]string{} // cause -> sources
+	for s, cause := range causes {
+		t.unverified[s]++
+		if t.unverified[s] < canaryInconclusiveAfter {
+			log.WithFields(log.Fields{"event_source": s, "reason": cause}).Debug("Tamper canary inconclusive")
+			continue
+		}
+		if last, ok := t.warned[s]; ok && now.Sub(last) < canaryInconclusiveInterval {
+			continue
+		}
+		t.warned[s] = now
+		due[cause] = append(due[cause], s)
+	}
+	var alerts []ebpfprovider.TamperAlert
+	for _, cause := range slices.Sorted(maps.Keys(due)) {
+		srcs := due[cause]
+		slices.Sort(srcs)
+		rounds := 0
+		for _, s := range srcs {
+			rounds = max(rounds, t.unverified[s])
+		}
+		alerts = append(alerts, ebpfprovider.TamperAlert{
+			Time: now, Kind: "canary-inconclusive", Severity: ebpfprovider.SeverityMedium,
+			Message: fmt.Sprintf("the canary self-test could not verify %v for %d rounds in a row: %s "+
+				"(no evidence of tampering, but a blinded event source would go unnoticed)", srcs, rounds, cause),
+			Fields: map[string]string{"event_sources": fmt.Sprint(srcs), "reason": cause,
+				"consecutive_rounds": fmt.Sprint(rounds)},
+		})
+	}
+	return alerts
 }
 
 func (g *tamperGuard) close() {

@@ -57,6 +57,7 @@ type watchEntry struct {
 	path  string // spelling used in records (as written in the watch rule)
 	flags uint8
 	perms accessPerm
+	key   hookInodeKey // the inode path had when the watch was registered
 }
 
 // pathAlias maps a canonical directory back to the spelling the rules use
@@ -76,20 +77,45 @@ type watchRegistry struct {
 
 	inodes *ebpf.Map // nil in tests
 	names  *ebpf.Map
+	mounts mountTable // as of the last sync
+
+	// namesInode reports whether e.path still names the inode e was
+	// registered for (stillNamesInode; tests replace it).
+	namesInode func(r *watchRegistry, e watchEntry) bool
 
 	refresh chan struct{}
 }
 
 func newWatchRegistry(rules *watchSet, inodes, names *ebpf.Map) *watchRegistry {
 	return &watchRegistry{
-		rules:   rules,
-		entries: map[uint32]watchEntry{},
-		ids:     map[hookInodeKey]uint32{},
-		nextID:  1,
-		inodes:  inodes,
-		names:   names,
-		refresh: make(chan struct{}, 1),
+		rules:      rules,
+		entries:    map[uint32]watchEntry{},
+		ids:        map[hookInodeKey]uint32{},
+		nextID:     1,
+		inodes:     inodes,
+		names:      names,
+		namesInode: stillNamesInode,
+		refresh:    make(chan struct{}, 1),
 	}
+}
+
+// stillNamesInode reports whether the watched path still resolves to the
+// inode its watch was registered for. After a delete or a rename the inode
+// number can belong to another file, until the next sync.
+func stillNamesInode(r *watchRegistry, e watchEntry) bool {
+	r.mu.RLock()
+	mounts := r.mounts
+	r.mu.RUnlock()
+	key, ok := inodeKeyFor(e.path, mounts)
+	return ok && key == e.key
+}
+
+// currentName reports whether an inode hit on e may be named after e.path.
+func (r *watchRegistry) currentName(e watchEntry) bool {
+	if r == nil || r.namesInode == nil {
+		return true
+	}
+	return r.namesInode(r, e)
 }
 
 // entry returns the watch entry for an id reported by the kernel.
@@ -209,11 +235,13 @@ func (r *watchRegistry) sync() {
 		}
 		e.flags |= t.flags
 		e.perms |= t.perms
+		e.key = key
 		wantEntry[key] = e
 	}
 
 	r.mu.Lock()
 	r.aliases = aliases
+	r.mounts = mounts
 	for key, v := range want {
 		id, ok := r.ids[key]
 		if !ok {

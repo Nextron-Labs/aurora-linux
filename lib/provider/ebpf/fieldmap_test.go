@@ -1,8 +1,11 @@
 package ebpf
 
 import (
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 )
 
 func TestJoinCmdline(t *testing.T) {
@@ -40,6 +43,12 @@ func TestJoinCmdline(t *testing.T) {
 			name:        "no trailing NUL",
 			input:       []byte("echo\x00hello"),
 			wantCmdline: "echo hello",
+			wantTrunc:   false,
+		},
+		{
+			name:        "trailing spaces and empty args",
+			input:       []byte("sleep\x00 \x00\x00  \x00"),
+			wantCmdline: "sleep",
 			wantTrunc:   false,
 		},
 	}
@@ -208,11 +217,13 @@ func TestBuildFileFieldsMap(t *testing.T) {
 
 func TestBuildNetFieldsMap(t *testing.T) {
 	fields := buildNetFieldsMap(
-		7500, 33,
-		"/bin/bash", "www-data",
-		"192.168.1.100", 45678,
-		"10.0.0.1", 4242,
-		true, // initiated
+		&netProcess{pid: 7500, image: "/bin/bash", user: "www-data"},
+		netConn{
+			srcIP: "192.168.1.100", srcPort: 45678,
+			dstIP: "10.0.0.1", dstPort: 4242,
+			dstHostname: "c2.example.com",
+			initiated:   true,
+		},
 	)
 
 	checks := map[string]string{
@@ -225,6 +236,8 @@ func TestBuildNetFieldsMap(t *testing.T) {
 		"User":            "www-data",
 		"ProcessId":       "7500",
 		"Protocol":        "tcp",
+
+		"DestinationHostname": "c2.example.com",
 	}
 
 	for key, expected := range checks {
@@ -241,16 +254,81 @@ func TestBuildNetFieldsMap(t *testing.T) {
 
 func TestBuildNetFieldsMapInbound(t *testing.T) {
 	fields := buildNetFieldsMap(
-		100, 0,
-		"/usr/sbin/sshd", "root",
-		"192.168.1.1", 22,
-		"10.0.0.5", 54321,
-		false, // not initiated (inbound)
+		&netProcess{pid: 100, image: "/usr/sbin/sshd", user: "root"},
+		netConn{srcIP: "10.0.0.5", srcPort: 54321, dstIP: "192.168.1.1", dstPort: 22},
 	)
 
-	v := fields.Value("Initiated")
-	if !v.Valid || v.String != "false" {
-		t.Errorf("Initiated = %v, want false", v)
+	checks := map[string]string{
+		"Initiated":       "false",
+		"Image":           "/usr/sbin/sshd",
+		"ProcessId":       "100",
+		"SourceIp":        "10.0.0.5",
+		"SourcePort":      "54321",
+		"DestinationIp":   "192.168.1.1",
+		"DestinationPort": "22",
+	}
+	for key, expected := range checks {
+		if v := fields.Value(key); !v.Valid || v.String != expected {
+			t.Errorf("field %q = %+v, want %q", key, v, expected)
+		}
+	}
+}
+
+// An inbound connection seen only in softirq context has no process: the
+// process fields must be absent, not filled with whatever task was running.
+func TestBuildNetFieldsMapWithoutProcess(t *testing.T) {
+	fields := buildNetFieldsMap(nil, netConn{srcIP: "10.0.0.5", srcPort: 54321, dstIP: "192.168.1.1", dstPort: 22})
+	for _, key := range []string{"Image", "User", "ProcessId"} {
+		if v := fields.Value(key); v.Valid {
+			t.Errorf("field %q = %q, want absent", key, v.String)
+		}
+	}
+	if v := fields.Value("DestinationPort"); v.String != "22" {
+		t.Errorf("DestinationPort = %q, want 22", v.String)
+	}
+}
+
+func TestNetConnFromRaw(t *testing.T) {
+	v4 := func(a, b, c, d byte) [16]byte {
+		return [16]byte{10: 0xff, 11: 0xff, 12: a, 13: b, 14: c, 15: d}
+	}
+	v6 := [16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 0x01}
+	v6peer := [16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 0x02}
+	tests := []struct {
+		name string
+		raw  bpfNetEvent
+		want netConn
+	}{
+		{
+			name: "outbound: local end is the source",
+			raw: bpfNetEvent{Family: 2, Initiated: 1, LocalAddr: v4(192, 168, 1, 100), LocalPort: 45678,
+				RemoteAddr: v4(203, 0, 113, 5), RemotePort: 443},
+			want: netConn{srcIP: "192.168.1.100", srcPort: 45678, dstIP: "203.0.113.5", dstPort: 443, initiated: true},
+		},
+		{
+			name: "inbound: remote client is the source, local listener the destination",
+			raw: bpfNetEvent{Family: 2, Initiated: 0, LocalAddr: v4(192, 168, 1, 1), LocalPort: 22,
+				RemoteAddr: v4(203, 0, 113, 5), RemotePort: 54321},
+			want: netConn{srcIP: "203.0.113.5", srcPort: 54321, dstIP: "192.168.1.1", dstPort: 22},
+		},
+		{
+			name: "inbound IPv6",
+			raw:  bpfNetEvent{Family: 10, LocalAddr: v6, LocalPort: 8080, RemoteAddr: v6peer, RemotePort: 40000},
+			want: netConn{srcIP: "2001:db8::2", srcPort: 40000, dstIP: "2001:db8::1", dstPort: 8080},
+		},
+		{
+			name: "inbound IPv4 client on a dual-stack socket",
+			raw: bpfNetEvent{Family: 10, LocalAddr: v4(10, 0, 0, 1), LocalPort: 8080,
+				RemoteAddr: v4(203, 0, 113, 5), RemotePort: 40000},
+			want: netConn{srcIP: "203.0.113.5", srcPort: 40000, dstIP: "10.0.0.1", dstPort: 8080},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := netConnFromRaw(&tt.raw); got != tt.want {
+				t.Errorf("netConnFromRaw() = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -294,6 +372,13 @@ func TestFormatIPv6AllZero(t *testing.T) {
 	}
 }
 
+func TestFormatIPv6V4Mapped(t *testing.T) {
+	addr := [16]byte{10: 0xff, 11: 0xff, 12: 10, 13: 0, 14: 0, 15: 1}
+	if got := formatIPv6(addr); got != "10.0.0.1" {
+		t.Errorf("formatIPv6() = %q, want %q", got, "10.0.0.1")
+	}
+}
+
 func TestFormatIPv6Compressed(t *testing.T) {
 	addr := [16]byte{
 		0x20, 0x01, // 2001
@@ -310,4 +395,42 @@ func TestFormatIPv6Compressed(t *testing.T) {
 	if got != "2001:db8::1" {
 		t.Errorf("formatIPv6() = %q, want %q", got, "2001:db8::1")
 	}
+}
+
+// An argv padded with trailing spaces or empty arguments turns into a short
+// command line. It must not keep the whole /proc buffer alive behind it: the
+// parent process cache charges an entry by the length of its strings, so a
+// pinned 32 KiB buffer per process let an unprivileged user fill the heap far
+// beyond the cache's byte budget.
+func TestJoinCmdlinePaddedArgvKeepsNoBuffer(t *testing.T) {
+	const entries = 2048
+	const budget = 4 << 20 // 2048 pinned buffers would hold 64 MiB
+	data := []byte("sleep\x00" + strings.Repeat(" \x00", 16000))
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
+	c, err := enrichment.NewCorrelatorWithBudget(entries, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pid := uint32(1); pid <= entries; pid++ {
+		cmdline, truncated := joinCmdline(data)
+		if cmdline != "sleep" || truncated {
+			t.Fatalf("joinCmdline() = %q, %v; want \"sleep\", false", cmdline, truncated)
+		}
+		c.Store(pid, &enrichment.ProcessInfo{PID: pid, Image: "/usr/bin/sleep", CommandLine: cmdline})
+	}
+
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	live := int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	if c.Len() != entries {
+		t.Fatalf("Len() = %d, want %d: short command lines should all fit", c.Len(), entries)
+	}
+	if live > budget {
+		t.Fatalf("live heap grew by %d KiB for %d entries charged %d KiB", live>>10, entries, c.Bytes()>>10)
+	}
+	runtime.KeepAlive(c)
 }

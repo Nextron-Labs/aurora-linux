@@ -6,10 +6,6 @@ Real-time Sigma and IOC detection for Linux, built on eBPF.
 
 Aurora Linux watches processes, files, network connections and the kernel through eBPF. It matches every event against the [SigmaHQ](https://github.com/SigmaHQ/sigma) Linux rules and IOC lists, and writes alerts as text or JSON. One binary, no kernel module, no auditd.
 
-Authors: Florian Roth, Pierre-Henri Pezier. Sponsored by Nextron Systems.
-
-![Aurora Linux architecture: eBPF programs in the kernel feed the eBPF listener and the audit records provider; with the optional syslog reader they pass through enrichment to the Sigma engine and the IOC matcher, whose alerts go to stdout, a log file or TCP/UDP](docs/aurora-architecture.png)
-
 ## Highlights
 
 - **Sigma rules in real time.** Runs the SigmaHQ `rules/linux` folder as is: process, file and network rules.
@@ -19,6 +15,12 @@ Authors: Florian Roth, Pierre-Henri Pezier. Sponsored by Nextron Systems.
 - **Anti-tamper.** Alerts when someone kills, debugs or blinds Aurora, and can block those attempts.
 - **Optional syslog and journald input** for the SigmaHQ `linux/builtin` rules.
 
+## Presentation
+
+The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
+
+[![Architecture slide of the Aurora Linux v0.2.0 presentation: eBPF programs in the kernel feed the providers, enrichment, the Sigma engine and the IOC matcher, which send alerts to stdout, a log file or TCP/UDP](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
+
 ## Quick Start
 
 Download a package for your architecture from the [releases page](https://github.com/Nextron-Labs/aurora-linux/releases) and run Aurora in the foreground. The package includes a snapshot of the SigmaHQ Linux rules.
@@ -26,7 +28,7 @@ Download a package for your architecture from the [releases page](https://github
 ```bash
 tar xzf aurora-linux-vX.Y.Z-linux-amd64.tar.gz
 cd aurora-linux-vX.Y.Z-linux-amd64
-sudo ./aurora --rules ./sigma-rules/linux --json
+sudo ./aurora --rules ./sigma-rules/rules/linux --json
 ```
 
 To install it as a systemd service:
@@ -66,7 +68,7 @@ Abridged JSON output for the SigmaHQ rule "Decode Base64 Encoded Text":
 
 ```json
 {
-  "level": "info",
+  "level": "low",
   "message": "Sigma match",
   "sigma_title": "Decode Base64 Encoded Text",
   "rule_level": "low",
@@ -91,7 +93,8 @@ The most common options:
 | `--json` | JSON output instead of text |
 | `-l, --logfile <path>` | Also write alerts to a file |
 | `--tcp-target`, `--udp-target` | Send alerts to a `host:port` |
-| `--min-level <level>` | Load only rules at or above this level, e.g. `medium` |
+| `--min-level <level>` | Load only rules at or above this level (default `medium`) |
+| `--dry-run` | Check the rules and IOC files, then exit (needs no root) |
 | `--syslog-log <file>`, `--syslog-journal` | Add syslog or journald input |
 | `--tamper-protection` | `detect` (default), `enforce` or `off` |
 | `-c, --config <file>` | Read options from a YAML file |
@@ -122,16 +125,8 @@ A cron job can do this every night, see [Installation](docs/installation.md#sche
 
 ## Known Limitations
 
-- About 6% of the SigmaHQ Linux rules don't load (some rule constructs aren't supported yet). Aurora reports them at startup.
-- A rule of the form `selection and not filter` doesn't fire when the event lacks the filter field.
-- No DNS correlation yet, so rules and IOCs that need the destination hostname can't match.
+- The destination hostname of a connection comes from the DNS responses Aurora sees. DNS over TCP, TLS or HTTPS, and DNS in containers with their own network namespace, are not covered ([DNS correlation](docs/detection.md#dns-correlation)).
 - Not yet verified: most kernels from 5.8 to 5.16 (Ubuntu 20.04's 5.11, 5.13 and 5.15 work), and long-running operation.
-
-## Presentation
-
-The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) introduces Aurora Linux and how it works.
-
-[![Title slide of the Aurora Linux v0.2.0 presentation](docs/aurora-slides.jpg)](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw)
 
 ## Documentation
 
@@ -141,6 +136,12 @@ The [v0.2.0 slide deck](https://www.figma.com/deck/lsqdpf3UaHrGpB9hTdAEJw) intro
 - [Anti-tamper](docs/anti-tamper.md): what is detected and blocked, and the limits
 - [Developer guide](docs/DEVELOPER.md): code structure, design decisions, testing
 - [Release notes](docs/releases/)
+
+## Authors
+
+Florian Roth and Pierre-Henri Pezier.
+
+Nextron Systems sponsors this open-source project. Nextron also makes [Aurora](https://www.nextron-systems.com/aurora/), a similar Sigma-based agent for Windows.
 
 ## License
 

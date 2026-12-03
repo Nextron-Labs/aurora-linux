@@ -34,6 +34,11 @@ func checkIdentType(name string, data interface{}) identType {
 		if data == nil {
 			return identKeyword
 		}
+		// Aurora patch: "keywords: {'|all': [...]}" is a keyword list with
+		// the all modifier, not a field selection.
+		if isKeywordAllMap(data) {
+			return identKeyword
+		}
 		if t != identKeyword {
 			return identErr
 		}
@@ -91,7 +96,93 @@ func (k Keyword) Match(msg Event) (bool, bool) {
 	return false, true
 }
 
-func NewKeyword(expr interface{}, noCollapseWS bool) (*Keyword, error) {
+// isKeywordAllMap reports whether data is {"|all": [...]} (or "all"/"|contains|all").
+func isKeywordAllMap(data interface{}) bool {
+	_, ok := keywordAllPatterns(data)
+	return ok
+}
+
+func keywordAllPatterns(data interface{}) ([]string, bool) {
+	var key string
+	var val interface{}
+	switch m := data.(type) {
+	case map[string]interface{}:
+		if len(m) != 1 {
+			return nil, false
+		}
+		for k, v := range m {
+			key, val = k, v
+		}
+	case map[interface{}]interface{}:
+		if len(m) != 1 {
+			return nil, false
+		}
+		for k, v := range m {
+			ks, ok := k.(string)
+			if !ok {
+				return nil, false
+			}
+			key, val = ks, v
+		}
+	default:
+		return nil, false
+	}
+	// Only modifier-only keys ("|all"): a real field named "all" stays a selection.
+	if !strings.HasPrefix(key, "|") {
+		return nil, false
+	}
+	switch strings.TrimPrefix(key, "|") {
+	case "all", "contains|all":
+	default:
+		return nil, false
+	}
+	list, ok := val.([]interface{})
+	if !ok || len(list) == 0 {
+		return nil, false
+	}
+	return castIfaceToString(list), true
+}
+
+// keywordAll matches when every pattern is found in at least one keyword.
+type keywordAll struct{ S []StringMatcher }
+
+// Match implements Matcher
+func (k keywordAll) Match(msg Event) (bool, bool) {
+	msgs, ok := msg.Keywords()
+	if !ok {
+		return false, false
+	}
+	for _, m := range k.S {
+		found := false
+		for _, v := range msgs {
+			if m.StringMatch(v) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, true
+		}
+	}
+	return true, true
+}
+
+func NewKeyword(expr interface{}, noCollapseWS bool) (Branch, error) {
+	if pats, ok := keywordAllPatterns(expr); ok {
+		all := keywordAll{}
+		for _, p := range pats {
+			m, err := NewStringMatcher(TextPatternKeyword, true, false, noCollapseWS, p)
+			if err != nil {
+				return nil, err
+			}
+			all.S = append(all.S, m)
+		}
+		return all, nil
+	}
+	return newPlainKeyword(expr, noCollapseWS)
+}
+
+func newPlainKeyword(expr interface{}, noCollapseWS bool) (*Keyword, error) {
 	switch val := expr.(type) {
 	case []string:
 		return newStringKeyword(TextPatternKeyword, true, noCollapseWS, val...)
@@ -108,6 +199,10 @@ func NewKeyword(expr interface{}, noCollapseWS bool) (*Keyword, error) {
 		switch v := k; {
 		case v == reflect.String:
 			return newStringKeyword(TextPatternKeyword, true, noCollapseWS, castIfaceToString(val)...)
+		case v == reflect.Int:
+			// Aurora patch: integer keywords must equal a whole value
+			// ("init 0"), a substring match would hit any value with a digit.
+			return newStringKeyword(TextPatternNone, false, noCollapseWS, castIfaceToString(val)...)
 		default:
 			return nil, ErrInvalidKind{
 				Kind:     v,
@@ -255,6 +350,8 @@ func newSelectionFromMap(expr map[string]interface{}, noCollapseWS bool) (*Selec
 					mod = TextPatternContains
 				case "all":
 					all = true
+				case "cidr":
+					mod = TextPatternCIDR
 				case "cased":
 					lower = false
 				case "i", "m", "s":
@@ -366,6 +463,9 @@ func NewSelectionBranch(expr interface{}, noCollapseWS bool) (Branch, error) {
 		return NodeSimpleOr(selections).Reduce(), nil
 	case map[interface{}]interface{}:
 		return newSelectionFromMap(cleanUpInterfaceMap(v), noCollapseWS)
+	case nil:
+		// Aurora patch: an empty "-" list item; upstream panicked on it below.
+		return nil, fmt.Errorf("selection list has an empty item")
 	default:
 		return nil, ErrInvalidKind{
 			Kind:     reflect.TypeOf(expr).Kind(),

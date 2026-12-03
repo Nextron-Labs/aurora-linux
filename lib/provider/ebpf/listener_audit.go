@@ -164,7 +164,8 @@ func (l *Listener) initHooks() (map[string]bool, error) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		lnk, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[n], AttachType: ebpf.AttachTraceFEntry})
+		// fentry for the record hooks, fexit for the ones that forget removed inodes.
+		lnk, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[n], AttachType: spec.Programs[n].AttachType})
 		if err != nil {
 			log.WithError(err).WithField("hook", spec.Programs[n].AttachTo).Debug("Security hook unavailable; keeping tracepoint fallback")
 			continue
@@ -449,7 +450,13 @@ func (l *Listener) readHookEvents(callback func(event provider.Event)) {
 			// A new directory may lie on the way to a watched location.
 			l.registry.requestRefresh()
 		}
-		for _, e := range auditRecordsForHook(&raw, proc, l.auditWatch, l.registry, func(string) { l.registry.requestRefresh() }) {
+		events := auditRecordsForHook(&raw, proc, l.auditWatch, l.registry, func(string) { l.registry.requestRefresh() })
+		if len(events) > 0 && (raw.Op == hookOpUnlink || raw.Op == hookOpRmdir) {
+			// A watched object went away: re-sync its inode watch (restored if
+			// the removal failed after the security hook).
+			l.registry.requestRefresh()
+		}
+		for _, e := range events {
 			callback(e)
 		}
 		pg.processed(proc.ts)
@@ -479,7 +486,23 @@ func (l *Listener) parseAuditEvents(data []byte) ([]provider.Event, error) {
 	if watches == nil {
 		watches = newWatchSet(defaultAuditWatches)
 	}
-	return auditRecordsForSyscall(&raw, proc, watches, fileBirthTime), nil
+	events := auditRecordsForSyscall(&raw, proc, watches, fileBirthTime)
+	if len(events) > 0 && isRemovalOp(raw.Op) {
+		// Kernels without the security_path_* hooks report removals and
+		// renames here: re-sync the inode watches of the names involved.
+		l.registry.requestRefresh()
+	}
+	return events, nil
+}
+
+// isRemovalOp reports whether an audit_monitor operation removes or renames
+// a name.
+func isRemovalOp(op uint32) bool {
+	switch op {
+	case auditOpRmdir, auditOpUnlink, auditOpUnlinkat, auditOpRename, auditOpRenameat, auditOpRenameat2:
+		return true
+	}
+	return false
 }
 
 // auditEventsForExec derives the auditd records of an execve from the details

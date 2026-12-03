@@ -136,16 +136,20 @@ static long ap_step(__u32 i, void *data)
 	return 0;
 }
 
-// ap_resolve writes the absolute path of (mnt, dentry) into out (NUL
+// ap_resolve_ex writes the absolute path of (mnt, dentry) into out (NUL
 // terminated) and returns its length including the NUL, or 0 on failure.
 // If mnt is NULL the walk stops at the root of the dentry's filesystem.
 // extra, if non-NULL, is appended as a final component (hooks that pass a
 // parent directory plus a not-yet-instantiated dentry).
 // out_size must be a compile-time power of two (used as a verifier mask).
-// Over-long paths keep their leading components.
-// *complete (if non-NULL) is set when the walk reached the root.
-static __always_inline __u32 ap_resolve(struct vfsmount *vfsmnt, struct dentry *dentry,
-					struct dentry *extra, char *out, __u32 out_size, __u32 *complete)
+// A path longer than out keeps its leading bytes, or with keep_tail its
+// last bytes (the cut may fall inside a component) and *complete is
+// cleared. keep_tail must be a compile-time constant.
+// *complete (if non-NULL) is set when the walk reached the root and, with
+// keep_tail, the whole path fit into out.
+static __always_inline __u32 ap_resolve_ex(struct vfsmount *vfsmnt, struct dentry *dentry,
+					   struct dentry *extra, char *out, __u32 out_size, __u32 *complete,
+					   const int keep_tail)
 {
 	__u32 zero = 0;
 	struct ap_buf *buf = bpf_map_lookup_elem(&ap_scratch, &zero);
@@ -182,8 +186,14 @@ static __always_inline __u32 ap_resolve(struct vfsmount *vfsmnt, struct dentry *
 	}
 
 	__u32 n = AP_HALF - 1 - pos; // length without the NUL
-	if (n > out_size - 1)
+	if (n > out_size - 1) {
+		if (keep_tail) {
+			pos += n - (out_size - 1);
+			if (complete)
+				*complete = 0;
+		}
 		n = out_size - 1;
+	}
 	if (n == 0)
 		return 0;
 	__u64 sz = n;
@@ -196,6 +206,23 @@ static __always_inline __u32 ap_resolve(struct vfsmount *vfsmnt, struct dentry *
 		return 0;
 	out[sz] = 0;
 	return sz + 1;
+}
+
+// ap_resolve: an over-long path keeps its leading components (audit
+// records, exe paths: matched by prefix).
+static __always_inline __u32 ap_resolve(struct vfsmount *vfsmnt, struct dentry *dentry,
+					struct dentry *extra, char *out, __u32 out_size, __u32 *complete)
+{
+	return ap_resolve_ex(vfsmnt, dentry, extra, out, out_size, complete, 0);
+}
+
+// ap_resolve_tail: an over-long path keeps its end (file names: matched by
+// suffix and base name) and is reported incomplete, like a walk that
+// stopped before the root.
+static __always_inline __u32 ap_resolve_tail(struct vfsmount *vfsmnt, struct dentry *dentry,
+					     struct dentry *extra, char *out, __u32 out_size, __u32 *complete)
+{
+	return ap_resolve_ex(vfsmnt, dentry, extra, out, out_size, complete, 1);
 }
 
 #endif

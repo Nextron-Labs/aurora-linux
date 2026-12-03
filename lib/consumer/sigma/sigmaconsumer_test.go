@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	sigmaengine "github.com/Nextron-Labs/aurora-linux/third_party/go-sigma-rule-engine"
 	log "github.com/sirupsen/logrus"
@@ -175,10 +176,7 @@ func TestEmitMatchDoesNotAllowReservedFieldOverride(t *testing.T) {
 	var out bytes.Buffer
 	logger := log.New()
 	logger.SetOutput(&out)
-	logger.SetFormatter(&log.JSONFormatter{
-		DisableTimestamp:  true,
-		DisableHTMLEscape: true,
-	})
+	logger.SetFormatter(&logging.JSONFormatter{}) // Aurora's: writes the alert level
 
 	consumer := New(Config{Logger: logger})
 	event := &testEvent{
@@ -186,6 +184,8 @@ func TestEmitMatchDoesNotAllowReservedFieldOverride(t *testing.T) {
 		fields: enrichment.DataFieldsMap{
 			"sigma_rule": enrichment.NewStringValue("attacker-rule"),
 			"timestamp":  enrichment.NewStringValue("attacker-ts"),
+			"level":      enrichment.NewStringValue("attacker-level"),
+			"message":    enrichment.NewStringValue("sshd line"),
 			"ApiToken":   enrichment.NewStringValue("super-secret-token"),
 			"CommandLine": enrichment.NewStringValue(
 				`curl --password hunter2 --token abc123 --url http://example.test`,
@@ -212,6 +212,23 @@ func TestEmitMatchDoesNotAllowReservedFieldOverride(t *testing.T) {
 	}
 	if got, _ := logged["event_timestamp"].(string); got != "attacker-ts" {
 		t.Fatalf("expected colliding timestamp to be namespaced, got %q", got)
+	}
+	// timestamp, level and message are written by the formatter: the event's
+	// own fields of those names must survive under event_*.
+	if got, _ := logged["timestamp"].(string); got != "2023-11-14T22:13:20Z" {
+		t.Fatalf("timestamp = %q, want the event time", got)
+	}
+	if got, _ := logged["event_level"].(string); got != "attacker-level" {
+		t.Fatalf("event_level = %q, want attacker-level", got)
+	}
+	if got, _ := logged["level"].(string); got != "medium" {
+		t.Fatalf("level = %q, want medium (rule without a level)", got)
+	}
+	if got, _ := logged["event_message"].(string); got != "sshd line" {
+		t.Fatalf("event_message = %q, want the event's message", got)
+	}
+	if got, _ := logged["message"].(string); got != "Sigma match" {
+		t.Fatalf("message = %q, want Sigma match", got)
 	}
 	if got, _ := logged["ApiToken"].(string); got != "[REDACTED]" {
 		t.Fatalf("expected sensitive field redaction, got %q", got)
@@ -253,10 +270,7 @@ detection:
 	var out bytes.Buffer
 	logger := log.New()
 	logger.SetOutput(&out)
-	logger.SetFormatter(&log.JSONFormatter{
-		DisableTimestamp:  true,
-		DisableHTMLEscape: true,
-	})
+	logger.SetFormatter(&logging.JSONFormatter{}) // Aurora's: writes the alert level
 
 	consumer := New(Config{
 		Logger:   logger,
@@ -298,8 +312,8 @@ detection:
 	if got, _ := logged["rule_level"].(string); got != "medium" {
 		t.Fatalf("rule_level = %q, want medium", got)
 	}
-	if got, _ := logged["level"].(string); got != "warning" {
-		t.Fatalf("level = %q, want warning for medium rule", got)
+	if got, _ := logged["level"].(string); got != "medium" {
+		t.Fatalf("level = %q, want medium for medium rule", got)
 	}
 	if _, exists := logged["sigma_level"]; exists {
 		t.Fatalf("sigma_level should not be present, got %#v", logged["sigma_level"])
@@ -365,28 +379,30 @@ func TestLookupRuleLevelUsesPrecomputedMap(t *testing.T) {
 	}
 }
 
-func TestSigmaRuleLevelToLogLevel(t *testing.T) {
+func TestAlertLevelForRule(t *testing.T) {
 	tests := []struct {
-		name     string
 		input    string
-		expected log.Level
+		want     logging.AlertLevel
+		logLevel log.Level
 	}{
-		{name: "informational", input: "informational", expected: log.InfoLevel},
-		{name: "info", input: "info", expected: log.InfoLevel},
-		{name: "low", input: "low", expected: log.InfoLevel},
-		{name: "medium", input: "medium", expected: log.WarnLevel},
-		{name: "high", input: "high", expected: log.ErrorLevel},
-		{name: "critical", input: "critical", expected: log.ErrorLevel},
-		{name: "unknown", input: "unknown", expected: log.WarnLevel},
+		{input: "informational", want: logging.LevelInformational, logLevel: log.InfoLevel},
+		{input: "info", want: logging.LevelInformational, logLevel: log.InfoLevel},
+		{input: "low", want: logging.LevelLow, logLevel: log.InfoLevel},
+		{input: "Medium", want: logging.LevelMedium, logLevel: log.WarnLevel},
+		{input: "high", want: logging.LevelHigh, logLevel: log.ErrorLevel},
+		{input: "critical", want: logging.LevelCritical, logLevel: log.ErrorLevel},
+		{input: "unknown", want: logging.LevelMedium, logLevel: log.WarnLevel},
+		{input: "", want: logging.LevelMedium, logLevel: log.WarnLevel},
 	}
 
 	for _, tc := range tests {
-		tc := tc
-		t.Run(tc.name, func(t *testing.T) {
-			if got := sigmaRuleLevelToLogLevel(tc.input); got != tc.expected {
-				t.Fatalf("sigmaRuleLevelToLogLevel(%q) = %v, want %v", tc.input, got, tc.expected)
-			}
-		})
+		got := alertLevelForRule(tc.input)
+		if got != tc.want {
+			t.Fatalf("alertLevelForRule(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+		if got.LogLevel() != tc.logLevel {
+			t.Fatalf("alertLevelForRule(%q).LogLevel() = %v, want %v", tc.input, got.LogLevel(), tc.logLevel)
+		}
 	}
 }
 
@@ -685,4 +701,152 @@ func toStringSetFromAnySlice(value interface{}) map[string]struct{} {
 		out[str] = struct{}{}
 	}
 	return out
+}
+
+// A "selection and not filter" rule must alert, with match evidence, when the
+// event has no filter field at all. The engine used to treat that as "rule not
+// applicable" and stay silent.
+func TestSelectionAndNotFilterAlertsWhenFilterFieldIsAbsent(t *testing.T) {
+	ruleDir := t.TempDir()
+	writeRuleFile(t, ruleDir, "whoami_not_bash.yml", `title: Whoami Not From Bash
+id: 6f2b3e9a-3c1d-4f0e-9b61-2d7c5a8e4a10
+status: test
+description: Whoami outside of an interactive shell
+author: Unit Tester
+date: 2026-02-01
+level: medium
+logsource:
+  product: linux
+  category: process_creation
+detection:
+  selection:
+    Image|endswith: "/whoami"
+  filter:
+    ParentImage|endswith: "/bash"
+  condition: selection and not filter
+`)
+
+	cases := []struct {
+		name      string
+		fields    enrichment.DataFieldsMap
+		wantAlert bool
+	}{
+		{"filter field absent", enrichment.DataFieldsMap{
+			"Image": enrichment.NewStringValue("/usr/bin/whoami"),
+		}, true},
+		{"filter field present and matching", enrichment.DataFieldsMap{
+			"Image":       enrichment.NewStringValue("/usr/bin/whoami"),
+			"ParentImage": enrichment.NewStringValue("/bin/bash"),
+		}, false},
+		{"filter field present and not matching", enrichment.DataFieldsMap{
+			"Image":       enrichment.NewStringValue("/usr/bin/whoami"),
+			"ParentImage": enrichment.NewStringValue("/usr/sbin/sshd"),
+		}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			logger := log.New()
+			logger.SetOutput(&out)
+			logger.SetFormatter(&log.JSONFormatter{DisableTimestamp: true, DisableHTMLEscape: true})
+			consumer := New(Config{Logger: logger, MinLevel: "info"})
+			if err := consumer.InitializeWithRules([]string{ruleDir}); err != nil {
+				t.Fatalf("InitializeWithRules() error = %v", err)
+			}
+			event := &testEvent{ts: time.Unix(1700000000, 0).UTC(), fields: c.fields}
+			if err := consumer.HandleEvent(event); err != nil {
+				t.Fatalf("HandleEvent() error = %v", err)
+			}
+			if !c.wantAlert {
+				if bytes.Contains(out.Bytes(), []byte("Whoami Not From Bash")) {
+					t.Fatalf("unexpected alert: %s", out.String())
+				}
+				return
+			}
+			var logged map[string]interface{}
+			if err := json.Unmarshal(out.Bytes(), &logged); err != nil {
+				t.Fatalf("no alert was logged (%v): %q", err, out.String())
+			}
+			fields := toStringSetFromAnySlice(logged["sigma_match_fields"])
+			if _, ok := fields["Image"]; !ok {
+				t.Fatalf("alert has no match evidence for Image: %#v", logged["sigma_match_fields"])
+			}
+		})
+	}
+}
+
+// Integer ports, |cidr and "not 1 of filter_*" together, as in SigmaHQ's
+// "Potential Malware Callback" rule: connections to listed ports alert unless
+// the destination is a local or private address.
+func TestCallbackPortRuleWithCIDRFilter(t *testing.T) {
+	ruleDir := t.TempDir()
+	writeRuleFile(t, ruleDir, "callback_port.yml", `title: Callback Port To Public Address
+id: 0b5c1d2e-7a41-4c0e-8f3a-9d6b2e1c7f55
+status: test
+description: Outbound connection to a typical callback port, local ranges excluded
+author: Unit Tester
+date: 2026-02-01
+level: high
+logsource:
+  product: linux
+  category: network_connection
+detection:
+  selection:
+    Initiated: 'true'
+    DestinationPort:
+      - 4444
+      - 8531
+  filter_main_local_ranges:
+    DestinationIp|cidr:
+      - '127.0.0.0/8'
+      - '10.0.0.0/8'
+      - '172.16.0.0/12'
+      - '::1/128'
+      - 'fc00::/7'
+  condition: selection and not 1 of filter_main_*
+`)
+	cases := []struct {
+		name            string
+		initiated, port string
+		ip              string // empty: the event has no DestinationIp field
+		wantAlert       bool
+	}{
+		{"public IPv4, listed port", "true", "4444", "8.8.8.8", true},
+		{"second listed port", "true", "8531", "8.8.8.8", true},
+		{"private 10/8", "true", "4444", "10.1.1.1", false},
+		{"loopback", "true", "4444", "127.0.0.1", false},
+		{"last address of 172.16/12", "true", "4444", "172.31.255.255", false},
+		{"first address after 172.16/12", "true", "4444", "172.32.0.1", true},
+		{"public IPv6", "true", "4444", "2606:4700::1111", true},
+		{"IPv6 loopback", "true", "4444", "::1", false},
+		{"IPv6 unique local", "true", "4444", "fd00::5", false},
+		{"unlisted port", "true", "80", "8.8.8.8", false},
+		{"inbound connection", "false", "4444", "8.8.8.8", false},
+		{"no DestinationIp field", "true", "4444", "", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			logger := log.New()
+			logger.SetOutput(&out)
+			logger.SetFormatter(&log.JSONFormatter{DisableTimestamp: true, DisableHTMLEscape: true})
+			consumer := New(Config{Logger: logger, MinLevel: "info"})
+			if err := consumer.InitializeWithRules([]string{ruleDir}); err != nil {
+				t.Fatalf("InitializeWithRules() error = %v", err)
+			}
+			fields := enrichment.DataFieldsMap{
+				"Initiated":       enrichment.NewStringValue(c.initiated),
+				"DestinationPort": enrichment.NewStringValue(c.port),
+			}
+			if c.ip != "" {
+				fields["DestinationIp"] = enrichment.NewStringValue(c.ip)
+			}
+			if err := consumer.HandleEvent(&testEvent{ts: time.Unix(1700000000, 0).UTC(), fields: fields}); err != nil {
+				t.Fatalf("HandleEvent() error = %v", err)
+			}
+			if got := bytes.Contains(out.Bytes(), []byte("Callback Port To Public Address")); got != c.wantAlert {
+				t.Fatalf("alert = %v, want %v (log: %s)", got, c.wantAlert, out.String())
+			}
+		})
+	}
 }

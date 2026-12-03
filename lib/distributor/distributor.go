@@ -66,9 +66,6 @@ func (d *Distributor) HandleEvent(event provider.Event) {
 		}
 	}
 
-	// Cache process data for correlation
-	d.cacheProcessData(event)
-
 	// Forward to all consumers
 	for _, c := range consumers {
 		if err := safeHandleEvent(c, event); err != nil {
@@ -90,27 +87,6 @@ func (d *Distributor) snapshotConsumers() []EventConsumer {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.consumers
-}
-
-// cacheProcessData stores process info for parent correlation on process_creation events.
-func (d *Distributor) cacheProcessData(event provider.Event) {
-	if d.correlator == nil {
-		return
-	}
-
-	// Only cache process_creation events (EventID 1)
-	if event.ID().EventID != 1 {
-		return
-	}
-
-	info := &enrichment.ProcessInfo{
-		PID:              event.Process(),
-		Image:            event.Value("Image").String,
-		CommandLine:      event.Value("CommandLine").String,
-		User:             event.Value("User").String,
-		CurrentDirectory: event.Value("CurrentDirectory").String,
-	}
-	d.correlator.Store(event.Process(), info)
 }
 
 // Processed returns the number of events processed.

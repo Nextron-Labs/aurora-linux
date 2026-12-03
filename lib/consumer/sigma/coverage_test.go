@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 )
 
 func writeRule(t *testing.T, dir, name, body string) {
@@ -63,15 +66,58 @@ func TestInitializeExcludesRulesThatCanNeverMatch(t *testing.T) {
 	}
 }
 
-func TestStrictRulesFailsOnExcluded(t *testing.T) {
+func TestStrictRulesIgnoresUncollectedLogsources(t *testing.T) {
 	dir := t.TempDir()
 	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001",
 		"  product: linux", "  sel:\n    Image: /bin/sh", "sel"))
 	writeRule(t, dir, "win.yml", rule("win", "00000000-0000-0000-0000-000000000002",
 		"  product: windows", "  sel:\n    Image: c", "sel"))
+	writeRule(t, dir, "sshd.yml", rule("sshd", "00000000-0000-0000-0000-000000000003",
+		"  product: linux\n  service: sshd", "  sel:\n    - 'Failed password'", "sel"))
+	var hinted []string
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info", StrictRules: true,
+		ServiceHint: func(svcs []string) string { hinted = svcs; return "enable it" }})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatalf("rules for uncollected logsources must not fail --strict-rules: %v", err)
+	}
+	ex := c.Excluded()
+	if len(ex) != 2 {
+		t.Fatalf("excluded = %v, want win and sshd", ex)
+	}
+	for _, e := range ex {
+		if !e.NotApplicable {
+			t.Errorf("%s: NotApplicable = false, want true (%s)", e.Title, e.Reason)
+		}
+	}
+	if len(hinted) != 1 || hinted[0] != "sshd" {
+		t.Fatalf("ServiceHint got %v, want [sshd]", hinted)
+	}
+}
+
+func TestStrictRulesFailsOnRulesThatCanNeverMatch(t *testing.T) {
+	dir := t.TempDir()
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001",
+		"  product: linux\n  category: process_creation", "  sel:\n    Image: /bin/sh", "sel"))
+	writeRule(t, dir, "needs_hashes.yml", rule("needs hashes", "00000000-0000-0000-0000-000000000002",
+		"  product: linux\n  category: process_creation", "  sel:\n    Hashes|contains: abc", "sel"))
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info", StrictRules: true,
+		FieldKnown: func(_, field string) bool { return field == "Image" }})
+	err := c.InitializeWithRules([]string{dir})
+	if err == nil || !strings.Contains(err.Error(), "strict-rules: 1 rule(s) can never match and 0 could not be loaded") {
+		t.Fatalf("expected strict-rules error for the field exclusion, got %v", err)
+	}
+}
+
+func TestStrictRulesFailsOnUnloadableRules(t *testing.T) {
+	dir := t.TempDir()
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001",
+		"  product: linux", "  sel:\n    Image: /bin/sh", "sel"))
+	writeRule(t, dir, "broken.yml", rule("broken", "00000000-0000-0000-0000-000000000002",
+		"  product: linux", "  sel:\n    Image: /bin/sh", "missing_identifier"))
 	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info", StrictRules: true})
-	if err := c.InitializeWithRules([]string{dir}); err == nil || !strings.Contains(err.Error(), "strict-rules") {
-		t.Fatalf("expected strict-rules error, got %v", err)
+	err := c.InitializeWithRules([]string{dir})
+	if err == nil || !strings.Contains(err.Error(), "0 rule(s) can never match and 1 could not be loaded") {
+		t.Fatalf("expected strict-rules error for the unloadable rule, got %v", err)
 	}
 }
 
@@ -153,5 +199,220 @@ func TestRedactionKeepsPayloadsAndBenignWords(t *testing.T) {
 		if out := sanitizeFieldForLogging("CommandLine", in); strings.Contains(out, secret) {
 			t.Errorf("secret %q survived: %q", secret, out)
 		}
+	}
+}
+
+// Rules that did not load are named at startup, with the reason, one warning
+// per rule; the summary keeps the counts.
+func TestInitializeLogsEverySkippedRuleWithReason(t *testing.T) {
+	hook := logrustest.NewGlobal()
+	defer hook.Reset()
+
+	dir := t.TempDir()
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001",
+		"  product: linux\n  category: process_creation",
+		"  sel:\n    Image|endswith: /bash", "sel"))
+	writeRule(t, dir, "broken_cond.yml", rule("broken", "00000000-0000-0000-0000-000000000002",
+		"  product: linux\n  category: process_creation",
+		"  sel:\n    Image|endswith: /sh", "sel and nothere"))
+	writeRule(t, dir, "aggregation.yml", rule("aggregation", "00000000-0000-0000-0000-000000000003",
+		"  product: linux\n  category: process_creation",
+		"  sel:\n    Image|endswith: /sh", "sel | count() > 3"))
+	writeRule(t, dir, "bad_yaml.yml", "title: x\ndetection: [unclosed\n")
+
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info"})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatal(err)
+	}
+
+	type skipLog struct {
+		message, reason, title string
+	}
+	got := map[string]skipLog{}
+	var summary logrus.Fields
+	for _, e := range hook.AllEntries() {
+		switch {
+		case strings.HasPrefix(e.Message, "Sigma rule skipped"):
+			path, _ := e.Data["rule_path"].(string)
+			reason, _ := e.Data["reason"].(string)
+			title, _ := e.Data["sigma_title"].(string)
+			got[filepath.Base(path)] = skipLog{e.Message, reason, title}
+		case e.Message == "Some Sigma rules are not active":
+			summary = e.Data
+		}
+	}
+
+	want := map[string]struct{ message, reason, title string }{
+		"broken_cond.yml": {"Sigma rule skipped: it could not be loaded", "missing condition identifier nothere", "broken"},
+		"aggregation.yml": {"Sigma rule skipped: it uses an unsupported construct", "aggregation not supported", "aggregation"},
+		"bad_yaml.yml":    {"Sigma rule skipped: it could not be loaded", "invalid YAML", ""},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("skipped warnings = %v, want exactly %d", got, len(want))
+	}
+	for file, w := range want {
+		g, ok := got[file]
+		if !ok {
+			t.Errorf("no warning for %s", file)
+			continue
+		}
+		if g.message != w.message || !strings.Contains(g.reason, w.reason) || g.title != w.title {
+			t.Errorf("%s: got %+v, want message %q, reason containing %q, title %q", file, g, w.message, w.reason, w.title)
+		}
+	}
+	if summary["failed"] != 2 || summary["unsupported"] != 1 {
+		t.Errorf("summary = %v, want failed=2 unsupported=1", summary)
+	}
+}
+
+// Rule files that made the engine panic or stop loading (empty identifiers, an
+// empty list item, a dangling symlink, a directory named *.yml) are skipped
+// and named in a warning. The valid rule still loads, and --strict-rules fails
+// without a panic.
+func TestInitializeSkipsBrokenRuleFiles(t *testing.T) {
+	dir := t.TempDir()
+	logsource := "  product: linux\n  category: process_creation"
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000001", logsource,
+		"  sel:\n    Image|endswith: /bash", "sel"))
+	writeRule(t, dir, "empty_selection.yml", rule("empty selection", "00000000-0000-0000-0000-000000000002", logsource,
+		"  selection:", "selection"))
+	writeRule(t, dir, "empty_keywords.yml", rule("empty keywords", "00000000-0000-0000-0000-000000000003", logsource,
+		"  keywords:", "keywords"))
+	writeRule(t, dir, "empty_in_them.yml", rule("empty in them", "00000000-0000-0000-0000-000000000004", logsource,
+		"  sel1:\n    Image: /x\n  sel2:", "1 of them"))
+	writeRule(t, dir, "empty_list_item.yml", rule("empty list item", "00000000-0000-0000-0000-000000000005", logsource,
+		"  selection_a:\n    - Image: /x\n    -", "1 of selection_*"))
+	writeRule(t, dir, "all_of_nothing.yml", rule("all of nothing", "00000000-0000-0000-0000-000000000006", logsource,
+		"", "all of them"))
+	if err := os.Symlink(filepath.Join(dir, "gone"), filepath.Join(dir, ".#lock.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "linked_dir.yml")); err != nil {
+		t.Fatal(err)
+	}
+	broken := []string{"empty_selection.yml", "empty_keywords.yml", "empty_in_them.yml",
+		"empty_list_item.yml", "all_of_nothing.yml", ".#lock.yml", "linked_dir.yml"}
+
+	skipWarnings := func(hook *logrustest.Hook) map[string]string {
+		got := map[string]string{}
+		for _, e := range hook.AllEntries() {
+			if e.Message == "Sigma rule skipped: it could not be loaded" {
+				path, _ := e.Data["rule_path"].(string)
+				reason, _ := e.Data["reason"].(string)
+				got[filepath.Base(path)] = reason
+			}
+		}
+		return got
+	}
+
+	hook := logrustest.NewGlobal()
+	defer hook.Reset()
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info"})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatalf("InitializeWithRules: %v", err)
+	}
+	if n := len(c.ruleset.Rules); n != 1 {
+		t.Errorf("active rules = %d, want 1 (ok.yml)", n)
+	}
+	if n := c.FailedRules(); n != len(broken) {
+		t.Errorf("FailedRules = %d, want %d", n, len(broken))
+	}
+	got := skipWarnings(hook)
+	for _, f := range broken {
+		if got[f] == "" {
+			t.Errorf("no skip warning with a reason for %s (warnings: %v)", f, got)
+		}
+	}
+
+	hook.Reset()
+	strict := New(Config{RuleDirs: []string{dir}, MinLevel: "info", StrictRules: true})
+	err := strict.InitializeWithRules([]string{dir})
+	if err == nil || !strings.Contains(err.Error(), "0 rule(s) can never match and 7 could not be loaded") {
+		t.Fatalf("--strict-rules error = %v", err)
+	}
+	if got := skipWarnings(hook); len(got) != len(broken) {
+		t.Errorf("--strict-rules: %d skip warnings, want one per broken file: %v", len(got), got)
+	}
+}
+
+// A rule that needs a field no enabled source emits can never match. It is
+// excluded, and the reason names only the fields that make it impossible.
+func TestInitializeExcludesRulesNeedingFieldsNoSourceEmits(t *testing.T) {
+	dir := t.TempDir()
+	logsource := "  product: linux\n  category: process_creation"
+	writeRule(t, dir, "ok.yml", rule("ok", "00000000-0000-0000-0000-000000000011", logsource,
+		"  sel:\n    Image|endswith: /sh", "sel"))
+	writeRule(t, dir, "needs_hashes.yml", rule("needs hashes", "00000000-0000-0000-0000-000000000012", logsource,
+		"  sel:\n    Image|endswith: /sh\n    Hashes|contains: abc", "sel"))
+	// An unknown field only inside a negated filter is still satisfiable.
+	writeRule(t, dir, "filter_only.yml", rule("filter only", "00000000-0000-0000-0000-000000000013", logsource,
+		"  sel:\n    Image|endswith: /sh\n  filter:\n    Hashes|contains: abc", "sel and not filter"))
+	// One possible alternative is enough.
+	writeRule(t, dir, "one_of.yml", rule("one of", "00000000-0000-0000-0000-000000000014", logsource,
+		"  a:\n    Image|endswith: /sh\n  b:\n    Hashes|contains: abc", "a or b"))
+	// The negated filter's unknown field must not be blamed for the exclusion.
+	writeRule(t, dir, "blame.yml", rule("blame", "00000000-0000-0000-0000-000000000015", logsource,
+		"  sel:\n    OriginalFileName: sh\n  filter:\n    Hashes|contains: abc", "sel and not filter"))
+
+	var services []string
+	known := func(service, field string) bool {
+		services = append(services, service)
+		return field == "Image"
+	}
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info", FieldKnown: known})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := map[string]string{}
+	for _, e := range c.Excluded() {
+		got[e.Title] = e.Reason
+	}
+	if len(got) != 2 {
+		t.Fatalf("excluded = %v, want only \"needs hashes\" and \"blame\"", got)
+	}
+	if r := got["needs hashes"]; !strings.Contains(r, "never emitted") || !strings.HasSuffix(r, ": Hashes") {
+		t.Errorf("needs hashes: reason %q should end with the missing field Hashes", r)
+	}
+	if r := got["blame"]; !strings.HasSuffix(r, ": OriginalFileName") || strings.Contains(r, "Hashes") {
+		t.Errorf("blame: reason %q should name OriginalFileName only, not the negated filter's field", r)
+	}
+	if len(c.ruleset.Rules) != 3 {
+		t.Fatalf("active rules = %d, want 3 (ok, filter only, one of)", len(c.ruleset.Rules))
+	}
+	for _, s := range services {
+		if s != "" {
+			t.Fatalf("FieldKnown got service %q, want \"\" for rules without a service", s)
+		}
+	}
+}
+
+func TestFieldKnownReceivesTheRulesService(t *testing.T) {
+	dir := t.TempDir()
+	writeRule(t, dir, "svc.yml", rule("svc", "00000000-0000-0000-0000-000000000021",
+		"  product: linux\n  service: auditd", "  sel:\n    exe: /bin/sh", "sel"))
+	var got []string
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info", FieldKnown: func(service, field string) bool {
+		got = append(got, service+":"+field)
+		return true
+	}})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "auditd:exe" {
+		t.Fatalf("FieldKnown calls = %v, want [auditd:exe]", got)
+	}
+}
+
+func TestNilFieldKnownDisablesTheFieldCheck(t *testing.T) {
+	dir := t.TempDir()
+	writeRule(t, dir, "needs_hashes.yml", rule("needs hashes", "00000000-0000-0000-0000-000000000031",
+		"  product: linux\n  category: process_creation", "  sel:\n    Hashes|contains: abc", "sel"))
+	c := New(Config{RuleDirs: []string{dir}, MinLevel: "info"})
+	if err := c.InitializeWithRules([]string{dir}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Excluded()) != 0 || len(c.ruleset.Rules) != 1 {
+		t.Fatalf("excluded=%v active=%d, want the rule to stay active", c.Excluded(), len(c.ruleset.Rules))
 	}
 }
