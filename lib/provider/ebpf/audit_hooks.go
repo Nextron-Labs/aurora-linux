@@ -298,9 +298,29 @@ func setuidSyscallName(flags uint32) string {
 	return "setuid"
 }
 
+// Mount flags (linux/mount.h) that decide whether a mount puts anything new
+// on the target.
+const (
+	msRemount = 0x20
+	msBind    = 0x1000
+)
+
+// mountOnlyChangesFlags reports whether a mount call changes the flags of
+// something already mounted: a remount, or a bind mount of a path onto itself
+// (what runc does to /proc/sysrq-trigger before it remounts it read-only, and
+// systemd for ProtectKernelTunables=yes). It gets no PATH records, so the
+// file-watch rules, which match on PATH names, don't fire on it.
+func mountOnlyChangesFlags(flags uint32, target, source string) bool {
+	if flags&msRemount != 0 {
+		return true
+	}
+	return flags&msBind != 0 && source != "" && path.Clean(source) == target
+}
+
 // mountRecords builds SYSCALL (a3 = mount flags, fstype) and PATH records
 // (target, then device or bind source) for a mount. raw.Path2 holds
-// "<fstype>\x00<device>".
+// "<fstype>\x00<device>". A mount that only changes flags (see
+// mountOnlyChangesFlags) gets the SYSCALL record alone.
 func mountRecords(raw *bpfHookEvent, p *auditProc) []provider.Event {
 	p.key = "mount"
 	a := [4]uint64{0, 0, 0, uint64(raw.Mode)}
@@ -318,7 +338,11 @@ func mountRecords(raw *bpfHookEvent, p *auditProc) []provider.Event {
 		sc.fields.AddField("fstype", fstype)
 	}
 	events := []provider.Event{sc}
-	for i, name := range []string{boundedStr(raw.Path[:], raw.PathLen), dev} {
+	target := boundedStr(raw.Path[:], raw.PathLen)
+	if mountOnlyChangesFlags(raw.Mode, target, dev) {
+		return events
+	}
+	for i, name := range []string{target, dev} {
 		if name == "" {
 			continue
 		}

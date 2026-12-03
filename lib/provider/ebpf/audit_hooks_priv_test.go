@@ -67,6 +67,46 @@ func TestMountRecords(t *testing.T) {
 	}
 }
 
+func TestMountThatOnlyChangesFlagsHasNoPathRecords(t *testing.T) {
+	mk := func(flags uint32, target, fstype, src string) *bpfHookEvent {
+		e := &bpfHookEvent{Op: hookOpMount, Pid: 1, Mode: flags}
+		copy(e.Path[:], target)
+		e.PathLen = uint32(len(target)) + 1
+		d := fstype + "\x00" + src + "\x00"
+		copy(e.Path2[:], d)
+		e.Path2Len = uint32(len(d))
+		return e
+	}
+	const sysrq = "/proc/sysrq-trigger"
+	for name, tc := range map[string]struct {
+		ev       *bpfHookEvent
+		wantPath bool
+	}{
+		"bind onto itself":           {mk(msBind, sysrq, "", sysrq), false},
+		"recursive bind onto itself": {mk(msBind|0x4000, sysrq, "", sysrq+"/"), false},
+		"remount read-only":          {mk(msRemount|msBind|1, sysrq, "", ""), false},
+		"plain remount":              {mk(msRemount, "/mnt", "", ""), false},
+		"bind of another path":       {mk(msBind, "/t", "", "/src"), true},
+		"same name, no bind flag":    {mk(0, "/t", "ext4", "/t"), true},
+		"new tmpfs":                  {mk(0, "/mnt", "tmpfs", "none"), true},
+	} {
+		got := recordsFor(tc.ev)
+		if len(got) == 0 || !strings.Contains(got[0], "SYSCALL mount") {
+			t.Errorf("%s: no SYSCALL record: %q", name, got)
+			continue
+		}
+		hasPath := len(got) > 1
+		if hasPath != tc.wantPath {
+			t.Errorf("%s: PATH records = %v, want %v: %q", name, hasPath, tc.wantPath, got)
+		}
+		for _, r := range got {
+			if !tc.wantPath && strings.Contains(r, "sysrq-trigger") {
+				t.Errorf("%s: record names the target: %q", name, r)
+			}
+		}
+	}
+}
+
 func TestListenAndIoUringRecords(t *testing.T) {
 	got := recordsFor(&bpfHookEvent{Op: hookOpListen, Pid: 1, Access: 4444, Mode: 2, WatchID: 128})
 	if len(got) != 1 || !strings.Contains(got[0], "SYSCALL listen") || !strings.Contains(got[0], "lport=4444") ||
