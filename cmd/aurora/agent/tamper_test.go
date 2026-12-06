@@ -1,12 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	ebpfprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/ebpf"
+	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
+	"github.com/NextronSystems/jsonlog/thorlog/parser"
+	thorlog "github.com/NextronSystems/jsonlog/thorlog/v3"
+	log "github.com/sirupsen/logrus"
 )
 
 var canarySources = []string{ebpfprovider.SourceProcessExec, ebpfprovider.SourceFileCreate,
@@ -160,5 +165,52 @@ func TestCanaryProbeDirsPreferRuntimeDir(t *testing.T) {
 	}
 	if len(dirs) < 2 {
 		t.Fatalf("no fallback: %v", dirs)
+	}
+}
+
+// A tamper alert is an assessment in the THOR format, scored and levelled
+// from its severity like a Sigma match: a consumer that looks for assessments
+// must see it, and meta.level must not be the Error that marks an internal
+// error.
+func TestTamperAlertIsAThorAssessment(t *testing.T) {
+	for _, tc := range []struct {
+		severity string
+		score    int64
+		level    thorlog.LogLevel
+	}{
+		{ebpfprovider.SeverityCritical, 90, thorlog.Alert},
+		{ebpfprovider.SeverityHigh, 75, thorlog.Alert},
+		{ebpfprovider.SeverityMedium, 60, thorlog.Warning},
+		{"bogus", 75, thorlog.Alert}, // unknown severities alert as high
+	} {
+		var out bytes.Buffer
+		logger := log.New()
+		logger.SetOutput(&out)
+		logger.SetFormatter(thorv3.NewFormatter())
+		g := &tamperGuard{logger: logger}
+		g.alert(ebpfprovider.TamperAlert{
+			Time: time.Now(), Kind: "signal", Severity: tc.severity,
+			Message: "SIGKILL sent to Aurora by kill (pid 4242, uid 0)",
+			Fields:  map[string]string{"actor_pid": "4242", "actor_comm": "kill", "signal": "SIGKILL"},
+		})
+		ev, err := parser.ParseEvent(out.Bytes())
+		if err != nil {
+			t.Fatalf("%s: not a THOR event: %v\n%s", tc.severity, err, out.String())
+		}
+		a, ok := ev.(*thorlog.Assessment)
+		if !ok {
+			t.Fatalf("%s: tamper alert is a %T, want an assessment:\n%s", tc.severity, ev, out.String())
+		}
+		if a.Meta.Lvl != tc.level || a.Score != tc.score || a.Meta.Mod != "Tamper" {
+			t.Errorf("%s: level %s, score %d, module %s; want %s, %d, Tamper", tc.severity, a.Meta.Lvl, a.Score, a.Meta.Mod, tc.level, tc.score)
+		}
+		if !strings.Contains(a.Text, "SIGKILL sent to Aurora") || len(a.Reasons) != 1 ||
+			a.Reasons[0].Class != thorlog.ClassInternalHeuristic || a.Reasons[0].Signature.Type != thorlog.Internal {
+			t.Errorf("%s: message %q, reasons %+v", tc.severity, a.Text, a.Reasons)
+		}
+		entry, ok := a.Subject.(*thorlog.AuditLogEntry)
+		if !ok || entry.Entry.Find("actor_pid") == nil || entry.Entry.Find("tamper_kind") == nil {
+			t.Errorf("%s: subject = %#v, want the alert's fields", tc.severity, a.Subject)
+		}
 	}
 }

@@ -23,6 +23,9 @@ const (
 	ClassSigmaRule   = "Sigma Rule"
 	ClassFilenameIOC = "Filename IOC"
 	ClassC2IOC       = "Domain IOC"
+	// ClassInternalHeuristic is a detection built into Aurora, such as a
+	// tamper alert.
+	ClassInternalHeuristic = "Internal Heuristic"
 )
 
 // Payload is everything the Formatter needs to build one assessment.
@@ -36,6 +39,8 @@ type Payload struct {
 	EventTime time.Time
 	// EventID is Aurora's event ID (1 process, 3 network, 11 file, 100 bpf,
 	// 200 auditd-style record, 300 syslog line); it selects the subject type.
+	// An alert without an event, such as a tamper alert, leaves it 0: its
+	// fields then become an audit log entry, like any other record.
 	EventID uint16
 	// Fields are the event's fields, already redacted for logging.
 	Fields map[string]string
@@ -78,6 +83,9 @@ type Signature struct {
 	Author         string
 	ID             string
 	FalsePositives []string
+	// Internal marks a detection built into Aurora. All others come from
+	// rules and IOC files the user supplies.
+	Internal bool
 }
 
 // Match is one event field value that satisfied a signature.

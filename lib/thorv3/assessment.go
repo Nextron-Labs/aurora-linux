@@ -101,11 +101,15 @@ func countTrue(flags []bool) (n int) {
 }
 
 func signature(s Signature) thorlog.Signature {
+	// Aurora's rules and IOC files are supplied by the user.
+	origin := thorlog.Custom
+	if s.Internal {
+		origin = thorlog.Internal
+	}
 	return thorlog.Signature{
-		Score: int64(s.Score),
-		Ref:   s.Refs,
-		// Aurora's rules and IOC files are supplied by the user.
-		Type:            thorlog.Custom,
+		Score:           int64(s.Score),
+		Ref:             s.Refs,
+		Type:            origin,
 		Class:           thorlog.Sigclass(s.Class),
 		Date:            s.Date,
 		Tags:            s.Tags,

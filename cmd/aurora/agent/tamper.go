@@ -15,6 +15,7 @@ import (
 
 	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	ebpfprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/ebpf"
+	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -84,14 +85,44 @@ func (g *tamperGuard) alert(a ebpfprovider.TamperAlert) {
 		"tamper_severity": a.Severity,
 		logging.LevelKey:  level,
 	}
+	clean := make(map[string]string, len(a.Fields)+2)
 	for k, v := range a.Fields {
 		if k == "actor_cmdline" {
 			v = sigma.SanitizeCmdline(v) // never log secrets passed on a command line
 		}
 		logging.AddEventField(fields, k, v)
+		clean[k] = v
 	}
+	clean["tamper_kind"] = a.Kind
+	clean["tamper_severity"] = a.Severity
+	message := "Aurora tamper alert: " + a.Message
+	fields[thorv3.PayloadField] = tamperPayload(a, level, message, clean)
 	entry := log.Entry{Logger: g.logger, Data: fields, Time: a.Time}
-	entry.Log(level.LogLevel(), "Aurora tamper alert: "+a.Message)
+	entry.Log(level.LogLevel(), message)
+}
+
+// tamperPayload makes a tamper alert a THOR assessment, scored like a Sigma
+// match of the same level: a critical tamper alert is an Alert, a medium one
+// a Warning. fields are the alert's fields, already redacted for logging.
+func tamperPayload(a ebpfprovider.TamperAlert, level logging.AlertLevel, message string, fields map[string]string) *thorv3.Payload {
+	score := thorv3.ScoreForSigmaLevel(string(level))
+	return &thorv3.Payload{
+		Module:    "Tamper",
+		Message:   message,
+		EventTime: a.Time,
+		Fields:    fields,
+		Score:     score,
+		Reasons: []thorv3.Reason{{
+			Summary: "Aurora tamper protection: " + a.Kind,
+			Signature: thorv3.Signature{
+				Score:       score,
+				Class:       thorv3.ClassInternalHeuristic,
+				Rulename:    "Aurora tamper protection: " + a.Kind,
+				Description: a.Message,
+				Internal:    true,
+			},
+		}},
+	}
 }
 
 // startTamperProtection hardens the process and starts the sensors. It never
