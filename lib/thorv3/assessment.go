@@ -3,6 +3,7 @@ package thorv3
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/NextronSystems/jsonlog"
 	thorlog "github.com/NextronSystems/jsonlog/thorlog/v3"
@@ -117,8 +118,11 @@ func signature(s Signature) thorlog.Signature {
 }
 
 // matchStrings renders matches as THOR match strings. When the signature's
-// pattern is a plain token found in the value, the token is the matched data
-// and the value its context; otherwise the whole value is the matched data.
+// pattern is a plain token found in the value, the token is the matched data,
+// its byte offset in the value the offset, and the value around it the context;
+// otherwise the whole value is the matched data. The token is searched in the
+// whole value, so a match far into a long command line keeps its evidence;
+// only the context is cut to MaxMatchRunes characters around it.
 func matchStrings(subj subject, matches []Match) (thorlog.MatchStrings, []bool) {
 	if len(matches) > MaxMatchesPerReason {
 		matches = matches[:MaxMatchesPerReason]
@@ -126,20 +130,29 @@ func matchStrings(subj subject, matches []Match) (thorlog.MatchStrings, []bool) 
 	out := make(thorlog.MatchStrings, 0, len(matches))
 	cut := make([]bool, 0, len(matches))
 	for _, m := range matches {
-		value, valueCut := truncateRunes(m.Value, MaxMatchRunes)
-		ms := thorlog.MatchString{Match: thorlog.EncodeString(value)}
-
+		var ms thorlog.MatchString
+		var valueCut bool
+		idx := -1
 		if m.Pattern != "" {
-			if idx := indexFold(value, m.Pattern); idx >= 0 {
-				token := value[idx : idx+len(m.Pattern)]
-				ms.Match = thorlog.EncodeString(token)
-				if token != value {
-					ctx := thorlog.EncodeString(value)
-					ms.Context = &ctx
-					off := uint64(idx)
-					ms.Offset = &off
-				}
+			idx = indexFold(m.Value, m.Pattern)
+		}
+		if idx >= 0 {
+			end := idx + len(m.Pattern)
+			token, tokenCut := truncateRunes(m.Value[idx:end], MaxMatchRunes)
+			ms.Match = thorlog.EncodeString(token)
+			valueCut = tokenCut
+			if token != m.Value {
+				var context string
+				context, valueCut = contextWindow(m.Value, idx, end, MaxMatchRunes)
+				ctx := thorlog.EncodeString(context)
+				ms.Context = &ctx
+				off := uint64(idx)
+				ms.Offset = &off
 			}
+		} else {
+			value, c := truncateRunes(m.Value, MaxMatchRunes)
+			ms.Match = thorlog.EncodeString(value)
+			valueCut = c
 		}
 		if ptr := subj.field(m.Field); ptr != nil {
 			ms.Field = reference(subj.obj, ptr)
@@ -159,6 +172,34 @@ func indexFold(value, token string) int {
 		return strings.Index(value, token)
 	}
 	return strings.Index(lv, lt)
+}
+
+// contextWindow returns at most limit characters of s around s[start:end],
+// split as evenly as the ends of s allow, and reports whether it left any of s
+// out. A match longer than limit gives its first limit characters.
+func contextWindow(s string, start, end, limit int) (string, bool) {
+	match := utf8.RuneCountInString(s[start:end])
+	if match >= limit {
+		w, _ := truncateRunes(s[start:], limit)
+		return w, len(w) < len(s)
+	}
+	budget := limit - match
+	before := utf8.RuneCountInString(s[:start])
+	after := utf8.RuneCountInString(s[end:])
+	b := min(budget/2, before)
+	a := min(budget-b, after)
+	b = min(budget-a, before) // the end of s gives back what it cannot use
+	from := start
+	for i := 0; i < b; i++ {
+		_, size := utf8.DecodeLastRuneInString(s[:from])
+		from -= size
+	}
+	to := end
+	for i := 0; i < a; i++ {
+		_, size := utf8.DecodeRuneInString(s[to:])
+		to += size
+	}
+	return s[from:to], from > 0 || to < len(s)
 }
 
 // truncateRunes shortens s to at most limit characters and reports whether it did.

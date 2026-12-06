@@ -426,3 +426,41 @@ func TestInboundConnectionKeepsTheLocalEndLocal(t *testing.T) {
 		t.Fatalf("outbound connection = %v", conn)
 	}
 }
+
+// A token found past MaxMatchRunes characters is still the matched data, with
+// its offset in the whole value and a context window around it.
+func TestMatchPastTheCutKeepsItsEvidence(t *testing.T) {
+	cmd := "java -cp /opt/lib/" + strings.Repeat("dep.jar:/opt/lib/", 26) + "app.jar Main -enc SQBFAFgA"
+	at := strings.Index(cmd, "-enc")
+	if at <= MaxMatchRunes {
+		t.Fatalf("test needs the token past the cut, it is at %d", at)
+	}
+	p := sigmaPayload(1, map[string]string{"CommandLine": cmd}, Match{"CommandLine", "-ENC", cmd})
+	a, _ := parse(t, newEntry(p, log.WarnLevel, "x"))
+	ms := a.Reasons[0].StringMatches[0]
+	if ms.Match.EncodedData != "-enc" {
+		t.Fatalf("matched data = %q, want the token -enc", ms.Match.EncodedData)
+	}
+	if ms.Offset == nil || *ms.Offset != uint64(at) {
+		t.Fatalf("offset = %v, want %d", ms.Offset, at)
+	}
+	// The token is near the end, so the window takes the rest from before it.
+	if ms.Context == nil || ms.Context.EncodedData != cmd[len(cmd)-MaxMatchRunes:] {
+		t.Fatalf("context = %v, want the last %d characters", ms.Context, MaxMatchRunes)
+	}
+	if len(a.Issues) != 1 || !strings.Contains(a.Issues[0].Description, "Cut 1 matched values") {
+		t.Fatalf("issues = %+v, want one note that the value was cut", a.Issues)
+	}
+
+	// In the middle of a long non-ASCII value the window is centred on the
+	// token, counts characters, not bytes, and never splits one.
+	value := strings.Repeat("é", 300) + "needle" + strings.Repeat("ü", 300)
+	got, cut := contextWindow(value, 600, 606, MaxMatchRunes)
+	if !cut || got != strings.Repeat("é", 125)+"needle"+strings.Repeat("ü", 125) {
+		t.Fatalf("window = %q (cut %v)", got, cut)
+	}
+	// A value that fits is its own context and is not reported as cut.
+	if got, cut := contextWindow("base64 -d x", 7, 9, MaxMatchRunes); cut || got != "base64 -d x" {
+		t.Fatalf("short window = %q (cut %v)", got, cut)
+	}
+}
