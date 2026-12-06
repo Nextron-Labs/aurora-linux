@@ -392,3 +392,37 @@ func TestUnknownExecutableIsAnEmptyImageNotNull(t *testing.T) {
 		t.Fatalf("image = %v, want an object with an empty path", raw["subject"].(map[string]any)["image"])
 	}
 }
+
+// Since #49 an inbound connection (Initiated "false") has the remote client in
+// SourceIp/SourcePort and the local listener in DestinationIp/DestinationPort,
+// as in Sysmon. THOR's ip/port are the local end, remote_ip/remote_port the
+// other one.
+func TestInboundConnectionKeepsTheLocalEndLocal(t *testing.T) {
+	fields := map[string]string{
+		"Image": "/usr/sbin/sshd", "ProcessId": "812", "Protocol": "tcp", "Initiated": "false",
+		"SourceIp": "203.0.113.5", "SourcePort": "51544", "DestinationIp": "10.0.0.2", "DestinationPort": "22",
+	}
+	a, raw := parse(t, newEntry(sigmaPayload(3, fields,
+		Match{"SourceIp", "", "203.0.113.5"}, Match{"SourcePort", "", "51544"},
+		Match{"DestinationIp", "", "10.0.0.2"}, Match{"DestinationPort", "", "22"}), log.WarnLevel, "x"))
+	conn := raw["subject"].(map[string]any)["connections"].([]any)[0].(map[string]any)
+	if conn["ip"] != "10.0.0.2" || conn["port"] != float64(22) || conn["remote_ip"] != "203.0.113.5" || conn["remote_port"] != float64(51544) {
+		t.Fatalf("inbound connection = %v, want ip 10.0.0.2:22 and remote_ip 203.0.113.5:51544", conn)
+	}
+	want := []string{"/connections/0/remote_ip", "/connections/0/remote_port", "/connections/0/ip", "/connections/0/port"}
+	for i, w := range want {
+		ms := a.Reasons[0].StringMatches[i]
+		if ms.Field == nil || ms.Field.ToJsonPointer().String() != w {
+			t.Errorf("match %d: field = %v, want %s", i, ms.Field, w)
+		}
+	}
+
+	// An outbound connection keeps Source as the local end.
+	fields["Initiated"] = "true"
+	fields["SourceIp"], fields["SourcePort"], fields["DestinationIp"], fields["DestinationPort"] = "10.0.0.2", "40000", "198.51.100.7", "443"
+	_, raw = parse(t, newEntry(sigmaPayload(3, fields), log.WarnLevel, "x"))
+	conn = raw["subject"].(map[string]any)["connections"].([]any)[0].(map[string]any)
+	if conn["ip"] != "10.0.0.2" || conn["port"] != float64(40000) || conn["remote_ip"] != "198.51.100.7" || conn["remote_port"] != float64(443) {
+		t.Fatalf("outbound connection = %v", conn)
+	}
+}

@@ -130,17 +130,26 @@ func processSubject(f map[string]string, at time.Time) subject {
 func networkSubject(f map[string]string, _ time.Time) subject {
 	process := newProcess(f, time.Time{})
 	// Aurora reports an outbound connection when the handshake starts and an
-	// inbound one when it completes.
+	// inbound one when accept() returns it.
 	status := "ESTABLISHED"
 	if f["Initiated"] == "true" {
 		status = "SYN_SENT"
 	}
+	// As in Sysmon, Source is the end that opened the connection: for an
+	// inbound connection (Initiated "false") that is the remote client, and
+	// Destination is the local listener. THOR's ip and port are always the
+	// local end.
+	inbound := f["Initiated"] == "false"
+	localIP, localPort, remoteIP, remotePort := "SourceIp", "SourcePort", "DestinationIp", "DestinationPort"
+	if inbound {
+		localIP, localPort, remoteIP, remotePort = remoteIP, remotePort, localIP, localPort
+	}
 	process.Connections = []thorlog.ProcessConnection{{
 		Status:     status,
-		Ip:         f["SourceIp"],
-		Port:       atou32(f["SourcePort"]),
-		RemoteIp:   f["DestinationIp"],
-		RemotePort: atou32(f["DestinationPort"]),
+		Ip:         f[localIP],
+		Port:       atou32(f[localPort]),
+		RemoteIp:   f[remoteIP],
+		RemotePort: atou32(f[remotePort]),
 		Protocol:   f["Protocol"],
 	}}
 	process.ConnectionCount = 1
@@ -155,13 +164,13 @@ func networkSubject(f map[string]string, _ time.Time) subject {
 				}
 			case "ProcessId":
 				return &process.Pid
-			case "SourceIp":
+			case localIP:
 				return &conn.Ip
-			case "SourcePort":
+			case localPort:
 				return &conn.Port
-			case "DestinationIp":
+			case remoteIP:
 				return &conn.RemoteIp
-			case "DestinationPort":
+			case remotePort:
 				return &conn.RemotePort
 			case "Protocol":
 				return &conn.Protocol
