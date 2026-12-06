@@ -211,7 +211,7 @@ JSON output (`--json`) uses the [THOR JSON log format 3.0.0](#thor-v3-output) by
 Other alert types:
 
 - **IOC alerts** are `THOR assessment` events from the module `IOC`. The signature `kind` is `Filename IOC` or `Domain IOC` and `score` is the IOC's score. See [Detection](detection.md#ioc-matching).
-- **Tamper alerts** are logged as `THOR message` events with the fields `alert_type=tamper`, `tamper_kind`, `tamper_severity` and the actor's pid, executable and command line. See [Anti-tamper](anti-tamper.md).
+- **Tamper alerts** are `THOR assessment` events from the module `Tamper`. `score` and `meta.level` follow `tamper_severity` the way they follow a Sigma rule's level, so a critical tamper alert is an `Alert`. The subject is an `audit log entry` with `tamper_kind`, `tamper_severity` and the actor's pid, executable and command line. See [Anti-tamper](anti-tamper.md).
 
 ## THOR v3 output
 
@@ -219,10 +219,10 @@ JSON output uses the [THOR JSON log format, version 3.0.0](https://github.com/Ne
 
 Every line is one event with `"log_version": "v3.0.0"`:
 
-- **`THOR assessment`** for a Sigma or IOC match. It has `meta`, `message`, `score`, `subject` (the object the event is about), `reasons`, `reason_count`, `ancestors` and `derivatives`, and `issues` when something was cut.
+- **`THOR assessment`** for a Sigma or IOC match and for a tamper alert. It has `meta`, `message`, `score`, `subject` (the object the event is about), `reasons`, `reason_count`, `ancestors` and `derivatives`, and `issues` when something was cut.
 - **`THOR message`** for everything else Aurora logs (start-up, rule loading, statistics, warnings). The former log fields are in `fields`.
 
-`meta` holds `time`, `level`, `module` (`Sigma`, `IOC` or `Aurora`), `scan_id` (one per run of Aurora), `event_id` (a UUID) and `hostname`.
+`meta` holds `time`, `level`, `module` (`Sigma`, `IOC`, `Tamper` or `Aurora`), `scan_id` (one per run of Aurora), `event_id` (a UUID) and `hostname`. An alert has the same `event_id` in every output, so the copies on standard output, in the log file and at a TCP or UDP target can be matched up.
 
 ### Score and level
 
@@ -236,7 +236,7 @@ Sigma rules have a level, not a score, so each level gets the lowest score that 
 | low | 40 | Notice |
 | informational | 20 | Info |
 
-An IOC match uses its own score from the IOC file with the same thresholds: 75 and up is `Alert`, 60 and up `Warning`, 40 and up `Notice`, anything lower `Info`. For a Sigma rule with an unknown level the score is 20.
+An IOC match uses its own score from the IOC file with the same thresholds: 75 and up is `Alert`, 60 and up `Warning`, 40 and up `Notice`, anything lower `Info`. For a Sigma rule with an unknown level the score is 20. A tamper alert is scored from its `tamper_severity` like a Sigma rule of that level; an unknown severity counts as high.
 
 ### Subjects
 
@@ -245,25 +245,25 @@ The subject types of the THOR log are fixed, so each Aurora event source uses th
 | Aurora event | `subject.type` | Notes |
 |---|---|---|
 | Process creation | `process` | Image, command line, user, parent, session (`LogonId`). `created` is the event time. `CurrentDirectory` has no place in a process and is left out. |
-| Network connection | `process` | The process with one entry in `connections`; its `status` is `SYN_SENT` for an outbound connection (`Initiated` is true) and `ESTABLISHED` for an inbound one. `DestinationHostname` has no place, so a Domain IOC match carries the host name only in `matched`. |
+| Network connection | `process` | The process with one entry in `connections`; its `status` is `SYN_SENT` for an outbound connection (`Initiated` is true) and `ESTABLISHED` for an inbound one. `ip` and `port` are always the local end and `remote_ip` and `remote_port` the other one; for an inbound connection the local end is `DestinationIp` and `DestinationPort`, because Aurora puts the client in `SourceIp`, as Sysmon does. `DestinationHostname` has no place, so a Domain IOC match carries the host name only in `matched`. |
 | File creation | `file` | The creating process is the file's `ancestors` entry. |
 | BPF program load | `eBPF program` | The loading process is the `ancestors` entry. |
 | auditd-style record | `audit log entry` | Every field of the record is in `entry`. |
 | Syslog line | `log line` | Only the line itself; `program`, `pid` and the other parsed fields have no place. |
+| Tamper alert | `audit log entry` | `tamper_kind`, `tamper_severity` and the alert's own fields, such as the actor's pid and command line. |
 
 Only a process creation event happens when its process starts. For a connection, a file or a BPF event the process's `created` is the zero time (`0001-01-01T00:00:00Z`), meaning unknown. A process whose executable is not known (one that has already exited) has an `image` with an empty `path`.
 
 ### Reasons
 
-A Sigma match has one reason for each detection item of the rule that matched (such as `selection_files` or `selection_chage`); the item is named in the reason's `summary`. A reason's `signature` carries the rule: `rule_name`, `id`, `author`, `description`, `date` (the rule's modified date), `tags`, `reference`, `false_positives`, `score`, `kind` (`Sigma Rule`, `Filename IOC` or `Domain IOC`) and `origin` (`custom`, because rules and IOC files are supplied by the user).
+A Sigma match has one reason for each detection item of the rule that matched (such as `selection_files` or `selection_chage`); the item is named in the reason's `summary`. A reason's `signature` carries the rule: `rule_name`, `id`, `author`, `description`, `date` (the rule's modified date), `tags`, `reference`, `false_positives`, `score`, `kind` (`Sigma Rule`, `Filename IOC` or `Domain IOC`) and `origin` (`custom`, because rules and IOC files are supplied by the user). A tamper alert's reason has the `kind` `Internal Heuristic` and the `origin` `internal`.
 
-`matched` lists the event values that satisfied the item. When the rule looks for a plain token, `data` is that token and `context` the full value, with its `offset`; otherwise `data` is the whole value. `field` is a JSON pointer into the subject, for example `/command` or `/entry/name`. It is left out for an event field that the subject type has no place for.
+`matched` lists the event values that satisfied the item. When the rule looks for a plain token, `data` is that token, `offset` its byte offset in the value and `context` the value around it; otherwise `data` is the whole value. The token is found anywhere in the value, also past the first 256 characters. `field` is a JSON pointer into the subject, for example `/command` or `/entry/name`. It is left out for an event field that the subject type has no place for.
 
-Secrets in matched values and subjects are redacted the same way as in the `aurora` format. At most 10 reasons, with 30 matched strings each and values up to 256 characters, are written. `reason_count` holds the real total, and an entry in `issues` with the category `truncated` marks anything that was cut.
+Secrets in matched values and subjects are redacted the same way as in the `aurora` format. At most 10 reasons, with 30 matched strings each and values and contexts up to 256 characters, are written. `reason_count` holds the real total, and an entry in `issues` with the category `truncated` marks anything that was cut.
 
 ### Not in this format yet
 
-- **Tamper alerts**, which are logged as plain `THOR message` events with their fields, not as assessments.
 - **Events from a real auditd log** (`--audit-mode auditd`) also use the `audit log entry` subject, like the records Aurora builds itself.
 
 ### Aurora layout (`--json-format aurora`)

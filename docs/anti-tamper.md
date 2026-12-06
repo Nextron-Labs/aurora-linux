@@ -2,7 +2,7 @@
 
 `--tamper-protection detect` (default) | `enforce` | `off`
 
-Aurora treats attempts to stop or blind it as events of their own. Tamper alerts go to the normal outputs with `alert_type=tamper`, `tamper_kind`, `tamper_severity` and the actor's pid, executable and command line. Their `level` is the severity on the Sigma scale (`informational` to `critical`).
+Aurora treats attempts to stop or blind it as events of their own. Tamper alerts go to the normal outputs with `alert_type=tamper`, `tamper_kind`, `tamper_severity` and the actor's pid, executable and command line. Their `level` is the severity on the Sigma scale (`informational` to `critical`). In the THOR v3 JSON format they are `THOR assessment` events from the module `Tamper`, scored from the severity like a Sigma rule of that level, see [THOR v3 output](configuration.md#thor-v3-output).
 
 - [What is detected and blocked](#what-is-detected-and-blocked)
 - [Self-test](#self-test)
