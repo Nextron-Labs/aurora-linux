@@ -8,6 +8,7 @@
 package thorv3
 
 import (
+	"sync"
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/logging"
@@ -42,6 +43,19 @@ type Payload struct {
 	Score int
 	// Reasons explain the score. At most MaxReasons are rendered.
 	Reasons []Reason
+
+	idOnce sync.Once
+	id     string
+}
+
+// ID returns the alert's meta.event_id. It is created when it is first asked
+// for and then kept: every output (stdout, log file, TCP, UDP) formats the
+// same log entry, and with it the same payload, so they all write the same ID
+// for one alert. A Payload therefore belongs to one alert and must not be
+// reused for another.
+func (p *Payload) ID() string {
+	p.idOnce.Do(func() { p.id = newEventID() })
+	return p.id
 }
 
 // Reason is one signature that matched, for example one detection item of a

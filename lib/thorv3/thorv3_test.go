@@ -464,3 +464,30 @@ func TestMatchPastTheCutKeepsItsEvidence(t *testing.T) {
 		t.Fatalf("short window = %q (cut %v)", got, cut)
 	}
 }
+
+// Each output formats an alert on its own; all of them must write the same
+// meta.event_id for it, and two alerts must not share one.
+func TestEveryOutputWritesTheSameEventIDForAnAlert(t *testing.T) {
+	eventID := func(f *Formatter, e *log.Entry) string {
+		t.Helper()
+		line, err := f.Format(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(line, &raw); err != nil {
+			t.Fatal(err)
+		}
+		return raw["meta"].(map[string]any)["event_id"].(string)
+	}
+	f := NewFormatter()
+	alert := newEntry(sigmaPayload(1, map[string]string{"Image": "/bin/x"}), log.WarnLevel, "Sigma match")
+	stdout, logfile, tcp := eventID(f, alert), eventID(f, alert), eventID(&Formatter{ScanID: f.ScanID}, alert)
+	if stdout == "" || stdout != logfile || stdout != tcp {
+		t.Fatalf("one alert got event IDs %q, %q and %q", stdout, logfile, tcp)
+	}
+	other := newEntry(sigmaPayload(1, map[string]string{"Image": "/bin/x"}), log.WarnLevel, "Sigma match")
+	if eventID(f, other) == stdout {
+		t.Fatal("two alerts share an event ID")
+	}
+}

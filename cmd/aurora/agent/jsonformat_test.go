@@ -1,15 +1,20 @@
 package agent
 
 import (
+	"bufio"
+	"bytes"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/thorv3"
 	"github.com/NextronSystems/jsonlog/thorlog/parser"
 	thorlog "github.com/NextronSystems/jsonlog/thorlog/v3"
+	log "github.com/sirupsen/logrus"
 )
 
 func TestValidateJSONFormat(t *testing.T) {
@@ -101,5 +106,83 @@ func TestThorV3LogFileOutput(t *testing.T) {
 	}
 	if _, ok := ev.(*thorlog.Message); !ok {
 		t.Fatalf("plain entry = %T, want a THOR message", ev)
+	}
+}
+
+// With --json, --logfile and --tcp-target every output formats an alert on its
+// own; all three must carry the same meta.event_id for it.
+func TestEveryOutputWritesTheSameEventID(t *testing.T) {
+	std := log.StandardLogger()
+	origOut, origFormatter, origLevel := std.Out, std.Formatter, std.Level
+	t.Cleanup(func() {
+		std.SetOutput(origOut)
+		std.SetFormatter(origFormatter)
+		std.SetLevel(origLevel)
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	received := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			received <- ""
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		line, _ := bufio.NewReader(conn).ReadString('\n')
+		received <- line
+	}()
+
+	logPath := filepath.Join(t.TempDir(), "aurora.log")
+	params := DefaultParameters()
+	params.JSONOutput = true
+	params.LogFile = logPath
+	params.LogFileFormat = "json"
+	params.TCPTarget = ln.Addr().String()
+	params.TCPFormat = "json"
+
+	a := New(params)
+	matchLogger, err := a.configureLogging()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.closeOutputs)
+	var stdout bytes.Buffer
+	matchLogger.SetOutput(&stdout)
+
+	matchLogger.WithField(thorv3.PayloadField, &thorv3.Payload{
+		Module: "Sigma", Message: "Sigma match: t", EventID: 1,
+		Fields: map[string]string{"Image": "/usr/bin/base64"}, Score: 75,
+	}).Warn("Sigma match")
+
+	var tcpLine string
+	select {
+	case tcpLine = <-received:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no alert reached the TCP target")
+	}
+	fileLine, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for name, line := range map[string]string{"stdout": stdout.String(), "log file": string(fileLine), "tcp": tcpLine} {
+		ev, err := parser.ParseEvent([]byte(strings.TrimSpace(line)))
+		if err != nil {
+			t.Fatalf("%s: not a THOR event: %v\n%s", name, err, line)
+		}
+		as, ok := ev.(*thorlog.Assessment)
+		if !ok {
+			t.Fatalf("%s: %T, want an assessment", name, ev)
+		}
+		ids[name] = as.Meta.GenID
+	}
+	if ids["stdout"] == "" || ids["stdout"] != ids["log file"] || ids["stdout"] != ids["tcp"] {
+		t.Fatalf("one alert, three event IDs: %v", ids)
 	}
 }

@@ -54,17 +54,24 @@ func newEventID() string {
 }
 
 // Format implements logrus.Formatter.
+//
+// Every output formats an entry on its own. An alert's meta.event_id comes
+// from its payload, so all outputs write the same ID for it; a plain message
+// gets a new ID each time it is formatted.
 func (f *Formatter) Format(entry *log.Entry) ([]byte, error) {
 	meta := thorlog.LogEventMetadata{
 		Time:   entry.Time,
 		Lvl:    levelForLogrus(entry.Level),
 		Mod:    "Aurora",
 		ScanID: f.ScanID,
-		GenID:  newEventID(),
 		Source: f.Hostname,
 	}
 
-	if p, ok := entry.Data[PayloadField].(*Payload); ok && p != nil {
+	p, _ := entry.Data[PayloadField].(*Payload)
+	if p == nil {
+		meta.GenID = newEventID()
+	} else {
+		meta.GenID = p.ID()
 		if p.Module != "" {
 			meta.Mod = p.Module
 		}
