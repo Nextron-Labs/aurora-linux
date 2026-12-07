@@ -1,10 +1,12 @@
 package ebpf
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 )
 
 func fentry(target string) *ebpf.ProgramSpec {
@@ -75,5 +77,34 @@ func TestPruneMissingAttachTargetsSkipsBTFWithoutTracingPrograms(t *testing.T) {
 
 	if len(spec.Programs) != 1 {
 		t.Fatalf("tracepoint program was pruned")
+	}
+}
+
+func TestFuncLookupInTreatsDuplicatesAsUnusable(t *testing.T) {
+	ret := &btf.Int{Name: "int", Size: 4, Encoding: btf.Signed}
+	proto := &btf.FuncProto{Return: ret}
+	types := []btf.Type{
+		ret, proto,
+		&btf.Func{Name: "unique_fn", Type: proto, Linkage: btf.GlobalFunc},
+		&btf.Func{Name: "dup_fn", Type: proto, Linkage: btf.StaticFunc},
+		&btf.Func{Name: "dup_fn", Type: proto, Linkage: btf.StaticFunc},
+	}
+	b, err := btf.NewBuilder(types, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := b.Marshal(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := btf.LoadSpecFromReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := funcLookupIn(spec)
+	for name, want := range map[string]bool{"unique_fn": true, "dup_fn": false, "absent_fn": false} {
+		if got := has(name); got != want {
+			t.Errorf("lookup(%q) = %v, want %v", name, got, want)
+		}
 	}
 }
