@@ -6,11 +6,22 @@ import (
 
 // ProcessInfo stores cached data about a previously observed process.
 type ProcessInfo struct {
-	PID              uint32
+	PID uint32
+	// StartNs is when the process started, in nanoseconds since boot: the
+	// cache is keyed by pid, and pids are reused. ExecID and the time of the
+	// exec tell the programs one process ran apart. 0 = unknown.
+	StartNs uint64
+	ExecID  uint64
+	ExecNs  uint64
+
 	Image            string
 	CommandLine      string
 	User             string
 	CurrentDirectory string
+
+	// The parent when the process exec'd, as in its process_creation event.
+	ParentImage       string
+	ParentCommandLine string
 }
 
 // DefaultCorrelationCacheBytes is the default memory budget of the parent
@@ -20,9 +31,9 @@ type ProcessInfo struct {
 // command lines.
 const DefaultCorrelationCacheBytes int64 = 64 << 20
 
-// processInfoBytes is the heap size of a ProcessInfo struct: 72 bytes on
-// 64-bit, allocated in the 80-byte size class.
-const processInfoBytes = 80
+// processInfoBytes is the heap size of a ProcessInfo struct: 128 bytes on
+// 64-bit, allocated in the 128-byte size class.
+const processInfoBytes = 128
 
 // Correlator provides an LRU-based cross-event correlation cache for
 // parent process lookups, bounded by entry count and by memory.
@@ -55,7 +66,10 @@ func processInfoCost(info *ProcessInfo) int64 {
 		sizedlru.StringBytes(info.Image) +
 		sizedlru.StringBytes(info.CommandLine) +
 		sizedlru.StringBytes(info.User) +
-		sizedlru.StringBytes(info.CurrentDirectory)
+		sizedlru.StringBytes(info.CurrentDirectory) +
+		// Usually shared with the parent's own entry, but they outlive it.
+		sizedlru.StringBytes(info.ParentImage) +
+		sizedlru.StringBytes(info.ParentCommandLine)
 }
 
 // Store adds or updates process info in the correlation cache.

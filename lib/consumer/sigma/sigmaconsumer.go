@@ -87,6 +87,11 @@ var (
 	attachedPasswordPattern = regexp.MustCompile(`(?i)(\b(?:mysql\w*|mariadb\w*)\b.*?\s-p)([^\s"'` + "`" + `]\S*)`)
 	// sshpass -p SECRET, redis-cli -a SECRET
 	toolPasswordPattern = regexp.MustCompile(`(?i)(\b(?:sshpass\s+-p|redis-cli\b.*?\s-a)\s+)(\S+)`)
+	// curl -b/--cookie "session=SECRET; id=SECRET", --oauth2-bearer SECRET.
+	// Flags are case-sensitive: -B takes no value. Cookies may hold several
+	// name=value pairs, unquoted in a command line Aurora joined from argv.
+	curlPattern           = regexp.MustCompile(`\bcurl\b`)
+	curlSecretFlagPattern = regexp.MustCompile(`(\s(?:-b\s*|(?:--cookie|--oauth2-bearer)(?:\s+|=)))("[^"]*"|'[^']*'|[^\s;]+(?:;\s*[^\s;=]+=[^\s;]*)*;?)`)
 )
 
 // Config holds configuration for the Sigma consumer.
@@ -349,9 +354,10 @@ func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 	level := alertLevelForRule(s.lookupRuleLevel(lookupKey))
 
 	fields := log.Fields{
-		"sigma_rule":     result.ID,
-		"sigma_title":    result.Title,
-		logging.LevelKey: level,
+		logging.AlertTypeKey: logging.AlertTypeSigma,
+		logging.LevelKey:     level,
+		"rule_id":            result.ID,
+		"rule_title":         result.Title,
 	}
 
 	if len(result.Tags) > 0 {
@@ -363,9 +369,15 @@ func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 	// Add all event data fields (secrets redacted)
 	raw := make(map[string]string, 24)
 	event.ForEach(func(key, value string) { raw[key] = value })
-	redactArgv(raw)
-	for key, value := range raw {
-		logging.AddEventField(fields, key, sanitizeFieldForLogging(key, value))
+	if af, ok := event.(provider.AlertFielder); ok {
+		for key, value := range af.AlertFields() {
+			if _, taken := raw[key]; !taken {
+				raw[key] = value
+			}
+		}
+	}
+	for key, value := range RedactFields(raw) {
+		logging.AddEventField(fields, key, value)
 	}
 
 	logger := s.logger
@@ -402,6 +414,9 @@ func redactSecrets(v string) string {
 	v = userPassFlagPattern.ReplaceAllString(v, `$1$2[REDACTED]`)
 	v = attachedPasswordPattern.ReplaceAllString(v, `$1[REDACTED]`)
 	v = toolPasswordPattern.ReplaceAllString(v, `$1[REDACTED]`)
+	if loc := curlPattern.FindStringIndex(v); loc != nil {
+		v = v[:loc[1]] + curlSecretFlagPattern.ReplaceAllString(v[loc[1]:], `$1[REDACTED]`)
+	}
 	v = replaceSecretValue(envSecretPattern, v)
 	v = replaceSecretValue(cmdlineFlagSecretPattern, v)
 	v = replaceSecretValue(cmdlineInlineSecretPattern, v)
@@ -452,7 +467,10 @@ var (
 	nextArgSecretFlags = map[string]map[string]bool{
 		"sshpass":   {"-p": true},
 		"redis-cli": {"-a": true},
-		"curl":      {"-u": true, "--user": true, "--proxy-user": true},
+		"curl": {
+			"-u": true, "--user": true, "--proxy-user": true,
+			"-b": true, "--cookie": true, "--oauth2-bearer": true,
+		},
 		"wget":      {"--password": true, "--http-password": true, "--ftp-password": true},
 		"smbclient": {"-U": true},
 	}
@@ -481,6 +499,13 @@ func redactArgv(f map[string]string) {
 				strings.HasPrefix(v, "-p") && len(v) > 2 {
 				f[k] = "-p[REDACTED]"
 				continue
+			}
+			// curl -bname=SECRET, --cookie=name=SECRET
+			if tool == "curl" {
+				if m := curlSecretFlagPattern.FindStringSubmatch(" " + v); m != nil && strings.HasPrefix(v, "-") {
+					f[k] = strings.TrimSpace(m[1]) + "[REDACTED]"
+					continue
+				}
 			}
 		}
 		f[k] = redactSecrets(v)

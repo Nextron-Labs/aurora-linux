@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
+	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	log "github.com/sirupsen/logrus"
 )
@@ -91,12 +92,8 @@ func (p *Provider) isSelf(pid, message string) bool {
 	return looksLikeAuroraAlert(message)
 }
 
-// Aurora's alert messages and the field each one always carries.
-var selfAlertShapes = []struct{ prefix, key string }{
-	{"Sigma match", "sigma_rule"},
-	{"IOC match", "ioc_type"},
-	{"Aurora tamper alert: ", "alert_type"},
-}
+// Aurora's alert messages. Every alert also carries logging.AlertTypeKey.
+var selfAlertPrefixes = []string{"Sigma match", "IOC match", "Aurora tamper alert: "}
 
 // textLogPrefix matches the timestamp and level of Aurora's text format: a
 // logrus level, or an alert level (lib/logging.AlertLevel).
@@ -115,18 +112,18 @@ func looksLikeAuroraAlert(m string) bool {
 		if json.Unmarshal(obj["message"], &msg) != nil {
 			return false
 		}
-		for _, sh := range selfAlertShapes {
-			if _, ok := obj[sh.key]; ok && (msg == strings.TrimSpace(sh.prefix) || strings.HasPrefix(msg, sh.prefix)) {
-				return true
-			}
-		}
-		return false
+		_, typed := obj[logging.AlertTypeKey]
+		return typed && hasAlertPrefix(msg)
 	}
 	if loc := textLogPrefix.FindStringIndex(m); loc != nil {
 		m = m[loc[1]:]
 	}
-	for _, sh := range selfAlertShapes {
-		if strings.HasPrefix(m, sh.prefix) && strings.Contains(m, " "+sh.key+"=") {
+	return hasAlertPrefix(m) && strings.Contains(m, " "+logging.AlertTypeKey+"=")
+}
+
+func hasAlertPrefix(m string) bool {
+	for _, p := range selfAlertPrefixes {
+		if strings.HasPrefix(m, p) {
 			return true
 		}
 	}

@@ -44,6 +44,7 @@ type Agent struct {
 	enricher       *enrichment.EventEnricher
 	statsStop      chan struct{}
 	statsDone      chan struct{}
+	alertContext   *logging.AlertContext
 	logFile        *os.File
 	closers        []func() error
 	netSinks       []*networkSink // --tcp-target, --udp-target; for their drop counts
@@ -93,7 +94,7 @@ func (a *Agent) Run() error {
 	} else {
 		log.Info("Aurora Linux detection agent starting")
 	}
-	log.WithFields(log.Fields{
+	log.WithField(logging.AgentRunIDKey, a.alertContext.RunID).WithFields(log.Fields{
 		"rules":             a.params.RuleDirs,
 		"filename_iocs":     a.params.FilenameIOCPath,
 		"c2_iocs":           a.params.C2IOCPath,
@@ -583,6 +584,9 @@ func (a *Agent) configureLogging() (*log.Logger, error) {
 
 	matchLogger := log.New()
 	matchLogger.SetLevel(log.GetLevel())
+	// First hook: the ones that write to a file or the network follow.
+	a.alertContext = logging.NewAlertContext(a.version())
+	matchLogger.AddHook(a.alertContext)
 	matchLogger.SetOutput(os.Stdout)
 	if a.params.JSONOutput {
 		matchLogger.SetFormatter(&logging.JSONFormatter{})
@@ -746,16 +750,20 @@ func (a *Agent) traceEvent(event provider.Event) {
 	log.WithFields(fields).Debug("Trace event")
 }
 
+func (a *Agent) version() string {
+	if v := strings.TrimSpace(a.params.Version); v != "" {
+		return v
+	}
+	return DefaultVersion
+}
+
 func (a *Agent) printWelcomeBanner() {
 	// Keep JSON log mode machine-friendly by skipping non-JSON banner text.
 	if a.params.JSONOutput {
 		return
 	}
 
-	version := strings.TrimSpace(a.params.Version)
-	if version == "" {
-		version = DefaultVersion
-	}
+	version := a.version()
 	if !strings.HasPrefix(strings.ToLower(version), "v") {
 		version = "v" + version
 	}

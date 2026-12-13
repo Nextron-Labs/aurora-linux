@@ -108,15 +108,19 @@ A complete Sigma alert in JSON (`--json`):
 {
   "level": "low",
   "message": "Sigma match",
-  "sigma_rule": "e2072cab-8c9a-459b-b63c-40ae79e27031",
-  "sigma_title": "Decode Base64 Encoded Text",
+  "alert_type": "sigma",
+  "alert_id": "04e81d8d-51dc-4369-a3ee-1ddcfeec2dfe",
+  "agent_run_id": "R-31xj6y01vqz6",
+  "agent_hostname": "web01",
+  "agent_version": "0.3.0",
   "sigma_tags": ["attack.stealth", "attack.t1027"],
+  "sigma_match_selections": ["selection"],
   "sigma_match_fields": ["CommandLine", "Image"],
   "sigma_match_details": {
     "CommandLine": ["-d"],
     "Image": ["/base64"]
   },
-  "sigma_match_strings": ["'-d' in CommandLine", "'/base64' in Image"],
+  "sigma_match_strings": ["selection: '-d' in CommandLine", "selection: '/base64' in Image"],
   "rule_id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "rule_title": "Decode Base64 Encoded Text",
   "rule_level": "low",
@@ -142,12 +146,18 @@ A complete Sigma alert in JSON (`--json`):
 }
 ```
 
+- **`alert_type`** is `sigma`, `ioc` or `tamper`.
+- **`alert_id`** is unique per alert and the same in every output, so copies of one alert can be matched up.
+- **`agent_run_id`** is new on every start of Aurora. The `Configuration` status line has it too. `agent_hostname` and `agent_version` say where the alert comes from.
 - **`level`** is the rule's level: `informational`, `low`, `medium`, `high` or `critical`. IOC and tamper alerts use the same scale. Aurora's own status lines keep `info`, `warning` and `error`.
 - **`timestamp`** is when the event happened.
-- **`sigma_*`** fields say which rule matched and why.
-- **`rule_*`** fields carry the rule's metadata.
-- **All other fields** come from the event. An event field whose name collides with an alert field, or is `timestamp`, `level` or `message`, gets an `event_` prefix. A syslog line's text, for example, is in `event_message`.
-- **Secrets** in command lines (passwords, tokens) are redacted.
+- **`rule_*`** fields say which rule matched and carry its metadata.
+- **`sigma_match_*`** fields say why it matched: the rule's detection items (`sigma_match_selections`) and, for each, the patterns and fields.
+- **`audit_rule`, `CommandLine`, `ParentImage`, `ParentCommandLine`** are added to alerts on [auditd-style records](detection.md#alerts-on-auditd-style-records).
+- **All other fields** come from the event. They are strings. An event field whose name collides with an alert field, or is `timestamp`, `level` or `message`, gets an `event_` prefix. A syslog line's text, for example, is in `event_message`.
+- **Secrets** in command lines (passwords, tokens, cookies) are redacted.
+
+All alerts follow one flat layout; only `sigma_match_details` is nested. [alert-schema.json](alert-schema.json) describes it as a JSON Schema, and Aurora's tests check its alerts against that schema.
 
 In text output the level is the word after the timestamp (`LOW Sigma match ...`). In syslog output it sets the severity:
 
@@ -161,5 +171,5 @@ In text output the level is the word after the timestamp (`LOW Sigma match ...`)
 
 Other alert types:
 
-- **IOC alerts** have `"message": "IOC match"` and the fields `ioc_type`, `ioc_field`, `ioc_value`, `ioc_score` and `ioc_level`. See [Detection](detection.md#ioc-matching).
+- **IOC alerts** have `alert_type=ioc`, `"message": "IOC match"` and the fields `ioc_type`, `ioc_field`, `ioc_value`, `ioc_score` and `ioc_level`. See [Detection](detection.md#ioc-matching).
 - **Tamper alerts** have `alert_type=tamper`, `tamper_kind`, `tamper_severity` and the actor's pid, executable and command line. See [Anti-tamper](anti-tamper.md).

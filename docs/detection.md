@@ -135,6 +135,20 @@ Because the kernel has already resolved the file, these tricks don't get around 
 
 Writes to exactly-named watched files (such as `ld.so.preload`) are also matched by name. That covers containers, whose files Aurora doesn't index.
 
+### Alerts on auditd-style records
+
+A record shows only part of what happened: the key of an exec watch is on the `SYSCALL` record, the arguments are on the `EXECVE` record. Alerts therefore also carry:
+
+| Field | Content |
+|---|---|
+| `CommandLine` | The process's command line |
+| `ParentImage`, `ParentCommandLine` | Its parent |
+| `audit_rule` | The watch or rule that set `key`, in `auditctl` syntax, for example `-w /usr/bin/ssh -p x -k susp_activity` |
+
+- They are added after a rule has matched, so they can't change which rules fire.
+- A field is left out when Aurora can't confirm that its value belongs to this process, for example after a pid was reused.
+- Watch paths in `audit_rule` may hold wildcards, which `auditctl` doesn't accept.
+
 ### Differences from a real auditd
 
 - No `TTY` / `USER_TTY` records (`pam_tty_audit` keylogging).
@@ -206,7 +220,7 @@ If you already run auditd, Aurora can read its log instead of building records i
 sudo ./aurora --rules /path/to/sigma/rules/linux --audit-mode auditd --audit-log /var/log/audit/audit.log
 ```
 
-`--audit-mode both` uses both sources, `--audit-mode off` neither. auditd needs the audit rules that each Sigma rule documents. Aurora follows the log across rotation and keeps multi-line records together, so a record is reported about a second after its last line.
+`--audit-mode both` uses both sources, `--audit-mode off` neither. auditd needs the audit rules that each Sigma rule documents. Aurora follows the log across rotation and keeps multi-line records together, so a record is reported about a second after its last line. Alerts on these records don't have the [added fields](#alerts-on-auditd-style-records): the log doesn't say when a process started, so Aurora can't tell a reused pid.
 
 ## Kernel support
 

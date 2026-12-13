@@ -440,6 +440,7 @@ func (l *Listener) readHookEvents(callback func(event provider.Event)) {
 			l.registry.requestRefresh()
 		}
 		events := auditRecordsForHook(&raw, proc, l.auditWatch, l.registry, func(string) { l.registry.requestRefresh() })
+		l.withProcess(events, proc, raw.StartNs, raw.ExecID, raw.TimestampNs)
 		if len(events) > 0 && (raw.Op == hookOpUnlink || raw.Op == hookOpRmdir) {
 			// A watched object went away: re-sync its inode watch (restored if
 			// the removal failed after the security hook).
@@ -476,6 +477,7 @@ func (l *Listener) parseAuditEvents(data []byte) ([]provider.Event, error) {
 		watches = newWatchSet(defaultAuditWatches)
 	}
 	events := auditRecordsForSyscall(&raw, proc, watches, fileBirthTime)
+	l.withProcess(events, proc, raw.StartNs, 0, raw.TimestampNs)
 	if len(events) > 0 && isRemovalOp(raw.Op) {
 		// Kernels without the security_path_* hooks report removals and
 		// renames here: re-sync the inode watches of the names involved.
@@ -510,8 +512,9 @@ func (l *Listener) auditEventsForExec(d *execDetails, ts time.Time) []provider.E
 		cwd:  d.cwd,
 		ts:   ts,
 	}
-	l.idents.put(proc.pid, procIdentity{startNs: d.raw.StartNs, execID: d.raw.ExecID, exe: proc.exe, auid: proc.auid})
-	return auditRecordsForExec(proc, d.filename, d.argv)
+	events := auditRecordsForExec(proc, d.filename, d.argv)
+	l.withProcess(events, proc, d.raw.StartNs, d.raw.ExecID, d.raw.TimestampNs)
+	return events
 }
 
 func auditLoginUID(pid uint32) string { return auditLoginUIDValue(readLoginUID(pid)) }

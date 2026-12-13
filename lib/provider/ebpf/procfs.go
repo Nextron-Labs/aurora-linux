@@ -129,6 +129,12 @@ func startMatches(procStartTicks, kernelStartNs uint64) bool {
 	return d <= 2*clockTickNs
 }
 
+// startedAfter reports whether a process (its start time from /proc) started
+// later than startNs, beyond the rounding to clock ticks.
+func startedAfter(procStartTicks, startNs uint64) bool {
+	return procStartTicks*clockTickNs > startNs+2*clockTickNs
+}
+
 // readStartTicks reads the start time of pid from /proc/PID/stat.
 func readStartTicks(pid uint32) (uint64, bool) {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))

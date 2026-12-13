@@ -79,10 +79,10 @@ func (g *tamperGuard) alert(a ebpfprovider.TamperAlert) {
 		level = logging.LevelHigh
 	}
 	fields := log.Fields{
-		"alert_type":      "tamper",
-		"tamper_kind":     a.Kind,
-		"tamper_severity": a.Severity,
-		logging.LevelKey:  level,
+		logging.AlertTypeKey: logging.AlertTypeTamper,
+		"tamper_kind":        a.Kind,
+		"tamper_severity":    a.Severity,
+		logging.LevelKey:     level,
 	}
 	for k, v := range a.Fields {
 		if k == "actor_cmdline" {

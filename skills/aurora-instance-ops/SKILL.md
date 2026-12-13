@@ -91,7 +91,7 @@ Apply these in order, from safest to most aggressive:
 2. Identify the noisiest rules and processes from logs (JSON output):
 ```bash
 sudo tail -n 5000 /var/log/aurora-linux/aurora.log \
-  | jq -r 'select(.message == "Sigma match") | .sigma_title' \
+  | jq -r 'select(.message == "Sigma match") | .rule_title' \
   | sort | uniq -c | sort -nr | head -20
 sudo tail -n 5000 /var/log/aurora-linux/aurora.log \
   | jq -r 'select(.message == "Sigma match") | (.Image // .exe // empty)' \

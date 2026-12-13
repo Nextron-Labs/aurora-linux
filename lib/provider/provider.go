@@ -21,6 +21,14 @@ type Event interface {
 	enrichment.DataFields
 }
 
+// AlertFielder is implemented by events that know more than the fields rules
+// match on. AlertFields returns further fields for an alert on the event. It is
+// called only once a rule has matched, so these fields cannot change which
+// rules fire.
+type AlertFielder interface {
+	AlertFields() map[string]string
+}
+
 // EventProvider is the interface all telemetry providers must implement.
 type EventProvider interface {
 	Name() string

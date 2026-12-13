@@ -7,8 +7,9 @@ import (
 )
 
 // Keys every formatter writes itself. Alert producers add event fields with
-// AddEventField, which moves an event field with one of these names out of
-// the way (a syslog line's message becomes event_message).
+// AddEventField, which moves an event field with one of these names, or one of
+// AlertContext's, out of the way (a syslog line's message becomes
+// event_message).
 const (
 	TimestampKey = "timestamp"
 	LevelKey     = "level"
@@ -85,12 +86,18 @@ func levelName(entry *log.Entry) string {
 	return entry.Level.String()
 }
 
+// reservedKeys are written into an alert after its event fields.
+var reservedKeys = map[string]bool{
+	TimestampKey: true, LevelKey: true, MessageKey: true,
+	AlertTypeKey: true, AlertIDKey: true,
+	AgentRunIDKey: true, AgentHostnameKey: true, AgentVersionKey: true,
+}
+
 // AddEventField adds an event's field to an alert's fields. A name the alert
-// already uses, or one the formatters write (timestamp, level, message), gets
-// an "event_" prefix; if that is taken too, the field is dropped.
+// already uses, or a reserved one, gets an "event_" prefix; if that is taken
+// too, the field is dropped.
 func AddEventField(fields log.Fields, key string, value interface{}) {
-	_, taken := fields[key]
-	if taken || key == TimestampKey || key == LevelKey || key == MessageKey {
+	if _, taken := fields[key]; taken || reservedKeys[key] {
 		key = "event_" + key
 		if _, taken := fields[key]; taken {
 			return

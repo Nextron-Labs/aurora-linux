@@ -5,23 +5,15 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/consumer/sigma"
 	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	log "github.com/sirupsen/logrus"
-)
-
-var (
-	sensitiveValueFieldNames = []string{
-		"password", "passwd", "secret", "token", "api_key", "apikey",
-	}
-	cmdlineInlineSecretPattern = regexp.MustCompile(`(?i)(password|passwd|pwd|token|secret|api[_-]?key)(\s*[:=]\s*)([^\s"'` + "`" + `]+)`)
-	cmdlineFlagSecretPattern   = regexp.MustCompile(`(?i)(--?(?:password|passwd|pwd|token|secret|api[_-]?key))(?:\s+|=)([^\s"'` + "`" + `]+)`)
 )
 
 var (
@@ -120,7 +112,7 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 				continue
 			}
 			c.matches.Add(1)
-			c.emitFilenameMatch(event, key, value, entry)
+			c.emitFilenameMatch(event, key, entry)
 		}
 	}
 	idx.putScratch(scratch)
@@ -140,7 +132,7 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 			if ip := normalizeIP(value); ip != "" {
 				if entry, ok := c.c2IPs[ip]; ok {
 					c.matches.Add(1)
-					c.emitC2Match(event, key, value, entry)
+					c.emitC2Match(event, key, entry)
 				}
 			}
 		case "DestinationHostname":
@@ -150,7 +142,7 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 			}
 			if entry, ok := c.c2Domains[host]; ok {
 				c.matches.Add(1)
-				c.emitC2Match(event, key, value, entry)
+				c.emitC2Match(event, key, entry)
 			}
 		}
 	}
@@ -158,62 +150,72 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 	return nil
 }
 
-func (c *Consumer) emitFilenameMatch(event provider.Event, field, value string, entry *filenameIOCEntry) {
+func (c *Consumer) emitFilenameMatch(event provider.Event, field string, entry *filenameIOCEntry) {
 	level := scoreToLevel(entry.score)
+	eventFields := redactedFields(event)
 
 	fields := log.Fields{
-		"ioc_type":       "filename",
-		"ioc_field":      field,
-		"ioc_value":      sanitizeFieldForLogging(field, value),
-		"ioc_regex":      entry.rawPattern,
-		"ioc_score":      entry.score,
-		"ioc_level":      string(level),
-		logging.LevelKey: level,
-		"ioc_line":       entry.line,
-		"ioc_source":     filepath.Base(strings.TrimSpace(c.cfg.FilenameIOCPath)),
-		"event_provider": event.ID().ProviderName,
-		"event_id":       event.ID().EventID,
-		"event_source":   event.Source(),
-		"event_process":  event.Process(),
-		"event_time":     event.Time().UTC().Format(time.RFC3339Nano),
+		logging.AlertTypeKey: logging.AlertTypeIOC,
+		"ioc_type":           "filename",
+		"ioc_field":          field,
+		"ioc_value":          eventFields[field],
+		"ioc_regex":          entry.rawPattern,
+		"ioc_score":          entry.score,
+		"ioc_level":          string(level),
+		logging.LevelKey:     level,
+		"ioc_line":           entry.line,
+		"ioc_source":         filepath.Base(strings.TrimSpace(c.cfg.FilenameIOCPath)),
+		"event_provider":     event.ID().ProviderName,
+		"event_id":           event.ID().EventID,
+		"event_source":       event.Source(),
+		"event_process":      event.Process(),
+		"event_time":         event.Time().UTC().Format(time.RFC3339Nano),
 	}
 	if entry.rawFalsePositive != "" {
 		fields["ioc_false_positive_regex"] = entry.rawFalsePositive
 	}
-	addEventFields(fields, event)
+	for key, v := range eventFields {
+		logging.AddEventField(fields, key, v)
+	}
 
 	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields, Time: event.Time()}
 	entryLog.Log(level.LogLevel(), "IOC match")
 }
 
-func (c *Consumer) emitC2Match(event provider.Event, field, value string, entry c2IOCEntry) {
+func (c *Consumer) emitC2Match(event provider.Event, field string, entry c2IOCEntry) {
 	level := scoreToLevel(entry.score)
+	eventFields := redactedFields(event)
 
 	fields := log.Fields{
-		"ioc_type":       "c2",
-		"ioc_field":      field,
-		"ioc_value":      sanitizeFieldForLogging(field, value),
-		"ioc_indicator":  entry.indicator,
-		"ioc_score":      entry.score,
-		"ioc_level":      string(level),
-		logging.LevelKey: level,
-		"ioc_source":     filepath.Base(strings.TrimSpace(c.cfg.C2IOCPath)),
-		"event_provider": event.ID().ProviderName,
-		"event_id":       event.ID().EventID,
-		"event_source":   event.Source(),
-		"event_process":  event.Process(),
-		"event_time":     event.Time().UTC().Format(time.RFC3339Nano),
+		logging.AlertTypeKey: logging.AlertTypeIOC,
+		"ioc_type":           "c2",
+		"ioc_field":          field,
+		"ioc_value":          eventFields[field],
+		"ioc_indicator":      entry.indicator,
+		"ioc_score":          entry.score,
+		"ioc_level":          string(level),
+		logging.LevelKey:     level,
+		"ioc_source":         filepath.Base(strings.TrimSpace(c.cfg.C2IOCPath)),
+		"event_provider":     event.ID().ProviderName,
+		"event_id":           event.ID().EventID,
+		"event_source":       event.Source(),
+		"event_process":      event.Process(),
+		"event_time":         event.Time().UTC().Format(time.RFC3339Nano),
 	}
-	addEventFields(fields, event)
+	for key, v := range eventFields {
+		logging.AddEventField(fields, key, v)
+	}
 
 	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields, Time: event.Time()}
 	entryLog.Log(level.LogLevel(), "IOC match")
 }
 
-func addEventFields(fields log.Fields, event provider.Event) {
-	event.ForEach(func(key, value string) {
-		logging.AddEventField(fields, key, sanitizeFieldForLogging(key, value))
-	})
+// redactedFields returns the event's fields with secrets masked, as in Sigma
+// alerts.
+func redactedFields(event provider.Event) map[string]string {
+	raw := make(map[string]string, 24)
+	event.ForEach(func(key, value string) { raw[key] = value })
+	return sigma.RedactFields(raw)
 }
 
 func effectiveLogger(logger *log.Logger) *log.Logger {
@@ -244,23 +246,6 @@ func scoreToLevel(score int) logging.AlertLevel {
 	default:
 		return logging.LevelInformational
 	}
-}
-
-func sanitizeFieldForLogging(key, value string) string {
-	keyLower := strings.ToLower(key)
-	for _, marker := range sensitiveValueFieldNames {
-		if strings.Contains(keyLower, marker) {
-			return "[REDACTED]"
-		}
-	}
-
-	switch key {
-	case "CommandLine", "ParentCommandLine":
-		value = cmdlineInlineSecretPattern.ReplaceAllString(value, `$1$2[REDACTED]`)
-		value = cmdlineFlagSecretPattern.ReplaceAllString(value, `$1 [REDACTED]`)
-	}
-
-	return value
 }
 
 // Matches returns the number of IOC matches emitted.
