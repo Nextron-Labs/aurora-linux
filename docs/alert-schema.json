@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Aurora Linux alert",
+  "description": "One alert line of Aurora's JSON output (--json, or the json format of a log file, TCP or UDP target). Every field that is not listed here comes from the event and is a string.",
+  "type": "object",
+  "required": ["timestamp", "level", "message", "alert_type", "alert_id", "agent_run_id", "agent_hostname", "agent_version"],
+  "properties": {
+    "timestamp": {"type": "string", "format": "date-time", "description": "When the event happened."},
+    "level": {"enum": ["informational", "low", "medium", "high", "critical"]},
+    "message": {"type": "string"},
+    "alert_type": {"enum": ["sigma", "ioc", "tamper"]},
+    "alert_id": {"type": "string", "format": "uuid", "description": "The same in every output, so copies of one alert can be matched up."},
+    "agent_run_id": {"type": "string", "pattern": "^R-[0-9a-z]{12}$", "description": "New on every start of Aurora."},
+    "agent_hostname": {"type": "string", "minLength": 1},
+    "agent_version": {"type": "string", "minLength": 1},
+
+    "rule_id": {"type": "string"},
+    "rule_title": {"type": "string"},
+    "rule_level": {"type": "string"},
+    "rule_status": {"type": "string"},
+    "rule_author": {"type": "string"},
+    "rule_description": {"type": "string"},
+    "rule_date": {"type": "string"},
+    "rule_modified": {"type": "string"},
+    "rule_path": {"type": "string"},
+    "rule_tags": {"$ref": "#/$defs/strings"},
+    "rule_references": {"$ref": "#/$defs/strings"},
+    "rule_falsepositives": {"$ref": "#/$defs/strings"},
+
+    "sigma_tags": {"$ref": "#/$defs/strings"},
+    "sigma_match_selections": {"$ref": "#/$defs/strings", "description": "The rule's detection items that matched."},
+    "sigma_match_fields": {"$ref": "#/$defs/strings"},
+    "sigma_match_strings": {"$ref": "#/$defs/strings", "description": "\"<detection item>: '<pattern>' in <field>\" for each pattern that matched."},
+    "sigma_match_details": {
+      "type": "object",
+      "description": "The patterns that matched, by field. The only nested field.",
+      "additionalProperties": {"$ref": "#/$defs/strings"}
+    },
+
+    "audit_rule": {"type": "string", "description": "The audit rule that set key, in auditctl syntax."},
+
+    "ioc_type": {"enum": ["filename", "c2"]},
+    "ioc_field": {"type": "string"},
+    "ioc_value": {"type": "string"},
+    "ioc_regex": {"type": "string"},
+    "ioc_false_positive_regex": {"type": "string"},
+    "ioc_indicator": {"type": "string"},
+    "ioc_score": {"type": "integer"},
+    "ioc_level": {"enum": ["informational", "low", "medium", "high", "critical"]},
+    "ioc_line": {"type": "integer"},
+    "ioc_source": {"type": "string"},
+    "event_id": {"type": ["integer", "string"]},
+    "event_process": {"type": ["integer", "string"]},
+
+    "tamper_kind": {"type": "string"},
+    "tamper_severity": {"type": "string"}
+  },
+  "additionalProperties": {"type": "string"},
+  "oneOf": [
+    {
+      "properties": {"alert_type": {"const": "sigma"}, "message": {"const": "Sigma match"}},
+      "required": ["rule_id", "rule_title"]
+    },
+    {
+      "properties": {"alert_type": {"const": "ioc"}, "message": {"const": "IOC match"}},
+      "required": ["ioc_type", "ioc_field", "ioc_value", "ioc_score", "ioc_level", "ioc_source"]
+    },
+    {
+      "properties": {"alert_type": {"const": "tamper"}, "message": {"pattern": "^Aurora tamper alert: "}},
+      "required": ["tamper_kind", "tamper_severity"]
+    }
+  ],
+  "$defs": {
+    "strings": {"type": "array", "items": {"type": "string"}}
+  }
+}

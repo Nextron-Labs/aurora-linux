@@ -65,6 +65,10 @@ func selectionKeys(s *Selection) []string {
 
 func possible(b Branch, known func(string) bool) bool {
 	switch n := b.(type) {
+	case NamedBranch:
+		return possible(n.B, known)
+	case *NamedBranch:
+		return possible(n.B, known)
 	case *Selection:
 		return selectionPossible(n, known)
 	case Selection:
@@ -110,6 +114,10 @@ func selectionPossible(s *Selection, known func(string) bool) bool {
 // branches only if intoNot is true.
 func walkSelections(b Branch, intoNot bool, fn func(*Selection)) {
 	switch n := b.(type) {
+	case NamedBranch:
+		walkSelections(n.B, intoNot, fn)
+	case *NamedBranch:
+		walkSelections(n.B, intoNot, fn)
 	case *Selection:
 		fn(n)
 	case Selection:

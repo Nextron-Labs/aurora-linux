@@ -260,8 +260,8 @@ The details of Event IDs 200, 0 and 300 are in [detection.md](detection.md)
 |----------------------|-----------------------------------------------|------------------------|
 | `Image`              | exe path from `exec_exe.c`; fallback `/proc/PID/exe`, then BPF `filename` | `"Image"` |
 | `CommandLine`        | argv captured in-kernel (first 4 KiB); fallback `/proc/PID/cmdline` (NUL→space) | `"CommandLine"` |
-| `ParentImage`        | Correlator cache → `/proc/PPID/exe`           | `"ParentImage"`        |
-| `ParentCommandLine`  | Correlator cache → `/proc/PPID/cmdline`       | `"ParentCommandLine"`  |
+| `ParentImage`        | Correlator cache → `/proc/PPID/exe` (`parentOf`) | `"ParentImage"`        |
+| `ParentCommandLine`  | Correlator cache → `/proc/PPID/cmdline` (`parentOf`) | `"ParentCommandLine"`  |
 | `User`               | BPF uid → `os/user.LookupId()`                | `"User"`               |
 | `LogonId`            | `/proc/PID/loginuid`                          | `"LogonId"`            |
 | `CurrentDirectory`   | `/proc/PID/cwd`                               | `"CurrentDirectory"`   |
@@ -717,11 +717,24 @@ Only the eBPF listener stores process data in the correlator, in
 the agent drops (`--process-exclude`, canary). The distributor only reads the
 cache through the enrichment functions, which never change the cached fields.
 
+The cache is keyed by pid, and pids are reused, so entries hold the process's
+start time and the exec's ID and time. `parentOf` (`alertfields.go`) uses a
+parent entry only if the running parent has that start time or, once it has
+exited, if the entry is not younger than the child. The distributor does not
+fill in a parent that `parentOf` left out.
+
+Alerts on auditd-style records get `CommandLine`, `ParentImage`,
+`ParentCommandLine` and `audit_rule` through `provider.AlertFielder`, which the
+Sigma consumer calls after a match. They must not become event fields: the
+auditd rules' keyword lists search every field of a record. The exec event of a
+process can still be queued when its next event raises an alert, so the lookup
+waits up to 50 ms while the exec reader is behind the record.
+
 Command lines, images and working directories are controlled by whoever starts
 a process, so the cache is bounded by memory as well as by entries
 (`lib/sizedlru`): `--correlation-cache` entries (16384) within
 `--correlation-cache-mb` (64 MiB) of estimated heap. Ordinary entries take
-about 500 bytes, so the entry limit binds first; the byte budget only evicts
+about 600 bytes, so the entry limit binds first; the byte budget only evicts
 early when the average entry exceeds 4 KiB, for instance when someone starts
 thousands of processes with 32 KiB arguments, which with an entry limit alone
 held about 640 MiB. Entries are never truncated, so `ParentCommandLine` keeps
@@ -815,11 +828,11 @@ sources (8 MB for exec, 4 MB for file/net). Overriding them would use
 ### Process termination tracking
 
 The correlator cache only grows up to its entry and memory bounds (LRU evicts
-old entries). It is keyed by pid alone, so after pid reuse a process that has
-not exec'd yet can be given the previous owner's data as its parent; keying by
-pid and start time would fix that. A `sched_process_exit` tracepoint would
-allow explicit cache cleanup and enable `process_termination` events for
-lifetime analysis.
+old entries). Start times catch reused pids with one exception: a parent that
+never exec'd and has exited can be taken for the previous owner of its pid,
+because that entry is older than the child too. A `sched_process_exit`
+tracepoint would close that gap, allow explicit cache cleanup and enable
+`process_termination` events for lifetime analysis.
 
 ---
 

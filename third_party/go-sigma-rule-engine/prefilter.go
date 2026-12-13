@@ -50,6 +50,10 @@ func (t *Tree) RequiredAtoms() Requirement {
 
 func branchAtoms(b Branch) Requirement {
 	switch n := b.(type) {
+	case NamedBranch:
+		return branchAtoms(n.B)
+	case *NamedBranch:
+		return branchAtoms(n.B)
 	case *Keyword:
 		return matcherAtoms(n.S, "", true)
 	case Keyword:

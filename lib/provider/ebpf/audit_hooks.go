@@ -181,7 +181,7 @@ func auditRecordsForHook(raw *bpfHookEvent, p *auditProc, watches *watchSet, reg
 		events = append(events, p.syscallRecord())
 	}
 	for i, it := range items {
-		recName, key, ok := resolveHookName(it, watches, reg)
+		recName, rule, ok := resolveHookName(it, watches, reg)
 		if !ok {
 			continue
 		}
@@ -189,7 +189,7 @@ func auditRecordsForHook(raw *bpfHookEvent, p *auditProc, watches *watchSet, reg
 			created(recName)
 		}
 		pp := *p
-		pp.key = key
+		pp.key, pp.rule = rule.key, rule.String()
 		pp.a = nil
 		rec := pp.baseFields("PATH")
 		rec.AddField("item", strconv.Itoa(i))
@@ -211,11 +211,11 @@ func auditRecordsForHook(raw *bpfHookEvent, p *auditProc, watches *watchSet, reg
 // directory/name hits, and inode hits on a name that was deleted or renamed
 // away, use the canonical kernel path, translated back to the spelling the
 // rules use.
-func resolveHookName(it hookPathItem, watches *watchSet, reg *watchRegistry) (name, key string, ok bool) {
+func resolveHookName(it hookPathItem, watches *watchSet, reg *watchRegistry) (name string, rule *watchRule, ok bool) {
 	if e, found := reg.entry(it.watchID); found && e.flags&wFile != 0 && it.nameType != "CREATE" {
 		if it.kernelPath == e.path || reg.currentName(e) {
-			if key, ok := watches.match(e.path, it.access); ok {
-				return e.path, key, true
+			if rule, ok := watches.match(e.path, it.access); ok {
+				return e.path, rule, true
 			}
 		} else {
 			// The watched name is gone: the inode number may already be
@@ -224,7 +224,7 @@ func resolveHookName(it hookPathItem, watches *watchSet, reg *watchRegistry) (na
 		}
 	}
 	if it.kernelPath == "" {
-		return "", "", false
+		return "", nil, false
 	}
 	if it.partial {
 		// Legacy kernels: the walk stopped before the root, so only the leaf
@@ -232,22 +232,22 @@ func resolveHookName(it hookPathItem, watches *watchSet, reg *watchRegistry) (na
 		// full name; anything else cannot be attributed safely.
 		e, found := reg.entry(it.watchID)
 		if !found || e.flags&wDir == 0 {
-			return "", "", false
+			return "", nil, false
 		}
 		full := path.Join(e.path, path.Base(it.kernelPath))
-		if key, ok := watches.match(full, it.access); ok {
-			return full, key, true
+		if rule, ok := watches.match(full, it.access); ok {
+			return full, rule, true
 		}
-		return "", "", false
+		return "", nil, false
 	}
 	translated := reg.translate(it.kernelPath)
-	if key, ok := watches.match(translated, it.access); ok {
-		return translated, key, true
+	if rule, ok := watches.match(translated, it.access); ok {
+		return translated, rule, true
 	}
 	if translated != it.kernelPath {
-		if key, ok := watches.match(it.kernelPath, it.access); ok {
-			return it.kernelPath, key, true
+		if rule, ok := watches.match(it.kernelPath, it.access); ok {
+			return it.kernelPath, rule, true
 		}
 	}
-	return "", "", false
+	return "", nil, false
 }

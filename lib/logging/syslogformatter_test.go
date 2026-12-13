@@ -168,8 +168,8 @@ func TestSyslogFormatterFormatsRFC5424LikeLine(t *testing.T) {
 		Level:   log.WarnLevel,
 		Message: "Sigma match",
 		Data: log.Fields{
-			"sigma_rule": "rule-1",
-			"Image":      "/usr/bin/bash",
+			"rule_id": "rule-1",
+			"Image":   "/usr/bin/bash",
 		},
 	}
 
@@ -185,8 +185,8 @@ func TestSyslogFormatterFormatsRFC5424LikeLine(t *testing.T) {
 	if !strings.Contains(line, `Image="/usr/bin/bash"`) {
 		t.Fatalf("expected Image field in %q", line)
 	}
-	if !strings.Contains(line, `sigma_rule="rule-1"`) {
-		t.Fatalf("expected sigma_rule field in %q", line)
+	if !strings.Contains(line, `rule_id="rule-1"`) {
+		t.Fatalf("expected rule_id field in %q", line)
 	}
 	if !strings.HasSuffix(line, "\n") {
 		t.Fatalf("expected newline-terminated output, got %q", line)

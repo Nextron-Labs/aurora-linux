@@ -161,7 +161,7 @@ func matchedTitles(t *testing.T, c *sigma.SigmaConsumer, out *bytes.Buffer, even
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			t.Fatalf("bad output line %q: %v", line, err)
 		}
-		if s, ok := m["sigma_title"].(string); ok {
+		if s, ok := m["rule_title"].(string); ok {
 			titles = append(titles, s)
 		}
 	}

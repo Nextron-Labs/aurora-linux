@@ -95,10 +95,10 @@ func (s *SigmaConsumer) reportCoverage(rs *sigma.Ruleset, excluded []ExcludedRul
 	for _, sk := range rs.Skipped {
 		fields := log.Fields{"rule_path": sk.Path, "reason": sk.Reason}
 		if sk.ID != "" {
-			fields["sigma_rule"] = sk.ID
+			fields["rule_id"] = sk.ID
 		}
 		if sk.Title != "" {
-			fields["sigma_title"] = sk.Title
+			fields["rule_title"] = sk.Title
 		}
 		if sk.Unsupported {
 			log.WithFields(fields).Warn("Sigma rule skipped: it uses an unsupported construct")
@@ -111,7 +111,7 @@ func (s *SigmaConsumer) reportCoverage(rs *sigma.Ruleset, excluded []ExcludedRul
 	notApplicable := 0
 	for _, ex := range excluded {
 		fields := log.Fields{
-			"rule_path": ex.Path, "sigma_rule": ex.ID, "sigma_title": ex.Title, "reason": ex.Reason,
+			"rule_path": ex.Path, "rule_id": ex.ID, "rule_title": ex.Title, "reason": ex.Reason,
 		}
 		if ex.NotApplicable {
 			// Expected on most hosts: list them only with --verbose.

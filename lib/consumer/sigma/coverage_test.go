@@ -235,7 +235,7 @@ func TestInitializeLogsEverySkippedRuleWithReason(t *testing.T) {
 		case strings.HasPrefix(e.Message, "Sigma rule skipped"):
 			path, _ := e.Data["rule_path"].(string)
 			reason, _ := e.Data["reason"].(string)
-			title, _ := e.Data["sigma_title"].(string)
+			title, _ := e.Data["rule_title"].(string)
 			got[filepath.Base(path)] = skipLog{e.Message, reason, title}
 		case e.Message == "Some Sigma rules are not active":
 			summary = e.Data

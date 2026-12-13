@@ -182,11 +182,11 @@ func TestEmitMatchDoesNotAllowReservedFieldOverride(t *testing.T) {
 	event := &testEvent{
 		ts: time.Unix(1700000000, 0).UTC(),
 		fields: enrichment.DataFieldsMap{
-			"sigma_rule": enrichment.NewStringValue("attacker-rule"),
-			"timestamp":  enrichment.NewStringValue("attacker-ts"),
-			"level":      enrichment.NewStringValue("attacker-level"),
-			"message":    enrichment.NewStringValue("sshd line"),
-			"ApiToken":   enrichment.NewStringValue("super-secret-token"),
+			"rule_id":   enrichment.NewStringValue("attacker-rule"),
+			"timestamp": enrichment.NewStringValue("attacker-ts"),
+			"level":     enrichment.NewStringValue("attacker-level"),
+			"message":   enrichment.NewStringValue("sshd line"),
+			"ApiToken":  enrichment.NewStringValue("super-secret-token"),
 			"CommandLine": enrichment.NewStringValue(
 				`curl --password hunter2 --token abc123 --url http://example.test`,
 			),
@@ -204,10 +204,10 @@ func TestEmitMatchDoesNotAllowReservedFieldOverride(t *testing.T) {
 		t.Fatalf("failed to decode logged JSON: %v", err)
 	}
 
-	if got, _ := logged["sigma_rule"].(string); got != "real-rule" {
-		t.Fatalf("sigma_rule override detected, got %q", got)
+	if got, _ := logged["rule_id"].(string); got != "real-rule" {
+		t.Fatalf("rule_id override detected, got %q", got)
 	}
-	if got, _ := logged["event_sigma_rule"].(string); got != "attacker-rule" {
+	if got, _ := logged["event_rule_id"].(string); got != "attacker-rule" {
 		t.Fatalf("expected attacker field to be namespaced, got %q", got)
 	}
 	if got, _ := logged["event_timestamp"].(string); got != "attacker-ts" {
@@ -341,10 +341,10 @@ detection:
 	}
 
 	matchStrings := toStringSetFromAnySlice(logged["sigma_match_strings"])
-	if _, ok := matchStrings["' /all' in CommandLine"]; !ok {
+	if _, ok := matchStrings["selection: ' /all' in CommandLine"]; !ok {
 		t.Fatalf("expected sigma_match_strings to include CommandLine reason, got %#v", logged["sigma_match_strings"])
 	}
-	if _, ok := matchStrings["'/whoami' in Image"]; !ok {
+	if _, ok := matchStrings["selection: '/whoami' in Image"]; !ok {
 		t.Fatalf("expected sigma_match_strings to include Image reason, got %#v", logged["sigma_match_strings"])
 	}
 }

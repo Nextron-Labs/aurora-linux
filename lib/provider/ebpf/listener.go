@@ -704,21 +704,7 @@ func (l *Listener) parseExecEventDetails(data []byte) (*ebpfEvent, *execDetails,
 	username := l.userCache.Lookup(uid)
 
 	// Resolve parent from correlator, then /proc fallback
-	var parentImage, parentCmdline string
-	if l.correlator != nil {
-		if info := l.correlator.Lookup(ppid); info != nil {
-			parentImage = info.Image
-			parentCmdline = info.CommandLine
-		}
-	}
-	if parentImage == "" {
-		parentImage, _ = readExeLink(ppid)
-	}
-	if parentCmdline == "" {
-		if pCmdBytes, err := readCmdline(ppid); err == nil {
-			parentCmdline, _ = joinCmdline(pCmdBytes)
-		}
-	}
+	parentImage, parentCmdline := l.parentOf(ppid, raw.StartNs)
 
 	fields := buildExecFieldsMap(
 		pid, ppid, uid,
@@ -733,13 +719,21 @@ func (l *Listener) parseExecEventDetails(data []byte) (*ebpfEvent, *execDetails,
 	// (--process-exclude), whose children still need their parent.
 	if l.correlator != nil {
 		l.correlator.Store(pid, &enrichment.ProcessInfo{
-			PID:              pid,
-			Image:            image,
-			CommandLine:      cmdline,
-			User:             username,
-			CurrentDirectory: cwd,
+			PID:               pid,
+			StartNs:           raw.StartNs,
+			ExecID:            raw.ExecID,
+			ExecNs:            raw.TimestampNs,
+			Image:             image,
+			CommandLine:       cmdline,
+			User:              username,
+			CurrentDirectory:  cwd,
+			ParentImage:       parentImage,
+			ParentCommandLine: parentCmdline,
 		})
 	}
+	// For the same reason, before the rules see the event: what the process
+	// does next is handled by other readers meanwhile.
+	l.idents.put(pid, procIdentity{startNs: raw.StartNs, execID: raw.ExecID, exe: image, auid: auditLoginUIDValue(loginUID)})
 
 	evt := &ebpfEvent{
 		id: provider.EventIdentifier{
