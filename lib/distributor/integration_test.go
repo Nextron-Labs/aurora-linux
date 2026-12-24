@@ -94,8 +94,8 @@ detection:
 	if len(lines) != 1 {
 		t.Fatalf("expected 1 sigma alert line, got %d", len(lines))
 	}
-	if got, _ := lines[0]["sigma_title"].(string); got != "Base64 Decode" {
-		t.Fatalf("sigma_title = %q, want Base64 Decode", got)
+	if got, _ := lines[0]["rule_title"].(string); got != "Base64 Decode" {
+		t.Fatalf("rule_title = %q, want Base64 Decode", got)
 	}
 	if got, _ := lines[0]["Image"].(string); got != "/usr/bin/base64" {
 		t.Fatalf("Image = %q, want /usr/bin/base64", got)
@@ -348,8 +348,8 @@ detection:
 	if len(lines) != 1 {
 		t.Fatalf("expected 1 sigma alert, got %d", len(lines))
 	}
-	if got, _ := lines[0]["sigma_title"].(string); got != "Suspicious Python Child" {
-		t.Fatalf("sigma_title = %q, want Suspicious Python Child", got)
+	if got, _ := lines[0]["rule_title"].(string); got != "Suspicious Python Child" {
+		t.Fatalf("rule_title = %q, want Suspicious Python Child", got)
 	}
 }
 

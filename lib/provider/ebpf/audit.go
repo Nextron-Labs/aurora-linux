@@ -184,6 +184,7 @@ type auditProc struct {
 	syscallName          string
 	syscallNr            uint32
 	key                  string
+	rule                 string     // the watch that set key, "" if a syscall did
 	a                    *[4]uint64 // raw syscall arguments, nil if unknown
 	cwd                  string
 	ts                   time.Time
@@ -256,6 +257,8 @@ func (p *auditProc) event(f enrichment.DataFieldsMap) *ebpfEvent {
 		source: SourceAudit,
 		ts:     p.ts,
 		fields: f,
+
+		auditRule: p.rule,
 	}
 }
 
@@ -294,8 +297,9 @@ func auditRecordsForExec(p *auditProc, filename string, argv []string) []provide
 	p.syscallName = "execve"
 	p.syscallNr = execSyscallNr()
 	p.key = execKey(p.exe)
+	p.rule = execRule(p.exe, p.key)
 	if k := execKey(filename); k != "" {
-		p.key = k
+		p.key, p.rule = k, execRule(filename, k)
 	}
 
 	events := make([]provider.Event, 0, 4)
@@ -303,7 +307,7 @@ func auditRecordsForExec(p *auditProc, filename string, argv []string) []provide
 	// auditd writes a rule's key on the SYSCALL record only. On every record
 	// of the exec, a rule keyed on it (lnx_auditd_susp_c2_commands) matched
 	// each execution three times.
-	p.key = ""
+	p.key, p.rule = "", ""
 
 	execve := p.baseFields("EXECVE")
 	execve.AddField("argc", strconv.Itoa(len(argv)))
@@ -606,7 +610,7 @@ func auditRecordsForSyscall(
 		if abs == "" {
 			return
 		}
-		key, ok := watches.match(abs, access)
+		rule, ok := watches.match(abs, access)
 		if !ok {
 			return
 		}
@@ -624,7 +628,7 @@ func auditRecordsForSyscall(
 			nameType = "NORMAL"
 		}
 		pp := *p
-		pp.key = key
+		pp.key, pp.rule = rule.key, rule.String()
 		rec := pp.baseFields("PATH")
 		rec.AddField("item", strconv.Itoa(item))
 		rec.AddField("name", abs)

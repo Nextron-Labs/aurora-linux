@@ -70,9 +70,9 @@ Abridged JSON output for the SigmaHQ rule "Decode Base64 Encoded Text":
 {
   "level": "low",
   "message": "Sigma match",
-  "sigma_title": "Decode Base64 Encoded Text",
+  "rule_title": "Decode Base64 Encoded Text",
   "rule_level": "low",
-  "sigma_match_strings": ["'-d' in CommandLine", "'/base64' in Image"],
+  "sigma_match_strings": ["selection: '-d' in CommandLine", "selection: '/base64' in Image"],
   "Image": "/usr/bin/base64",
   "CommandLine": "base64 -d /tmp/encoded_payload.b64",
   "ParentImage": "/usr/bin/bash",

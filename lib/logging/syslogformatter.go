@@ -2,7 +2,6 @@ package logging
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -27,11 +26,7 @@ func (f *SyslogFormatter) Format(entry *log.Entry) ([]byte, error) {
 
 	hostname := strings.TrimSpace(f.Hostname)
 	if hostname == "" {
-		if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
-			hostname = strings.TrimSpace(h)
-		} else {
-			hostname = "-"
-		}
+		hostname = localHostname()
 	}
 
 	appName := strings.TrimSpace(f.AppName)

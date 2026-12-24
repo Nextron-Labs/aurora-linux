@@ -34,14 +34,19 @@ type ruleMetadata struct {
 }
 
 type ruleFieldPattern struct {
+	// Item is the detection item ("selection_files") the pattern belongs to.
+	Item      string
 	Modifiers []string
 	Pattern   string
 	Matcher   sigmaengine.StringMatcher
 }
 
 type fieldPatternMatch struct {
-	Field   string
-	Pattern string
+	// Selection is the detection item the match came from. A match without a
+	// Field only records that an item without fields (a keyword list) matched.
+	Selection string
+	Field     string
+	Pattern   string
 }
 
 func ruleLookupKey(id, title string) string {
@@ -132,6 +137,9 @@ func (s *SigmaConsumer) addMatchEvidenceFields(fields log.Fields, lookupKey stri
 		return
 	}
 
+	if selections := matchedSelections(matches); len(selections) > 0 {
+		fields["sigma_match_selections"] = selections
+	}
 	matchFields, matchDetails, matchStrings := formatMatchEvidence(matches)
 	if len(matchFields) > 0 {
 		fields["sigma_match_fields"] = matchFields
@@ -144,9 +152,18 @@ func (s *SigmaConsumer) addMatchEvidenceFields(fields log.Fields, lookupKey stri
 	}
 }
 
+// matchedSelections lists the detection items that matched, sorted.
+func matchedSelections(matches []fieldPatternMatch) []string {
+	names := make([]string, 0, len(matches))
+	for _, m := range matches {
+		names = append(names, m.Selection)
+	}
+	return uniqueStrings(names)
+}
+
 func collectRuleMatchEvidence(meta ruleMetadata, event provider.Event) []fieldPatternMatch {
 	wrapped := &sigmaEventWrapper{event: event}
-	match, applicable, matches := evalBranchForEvidence(meta.Tree.Root, wrapped, false, meta)
+	match, applicable, matches := evalBranchForEvidence(meta.Tree.Root, wrapped, false, "", meta)
 	if !match || !applicable {
 		return nil
 	}
@@ -157,13 +174,18 @@ func evalBranchForEvidence(
 	branch sigmaengine.Branch,
 	event sigmaengine.Event,
 	negated bool,
+	item string, // the detection item the branch belongs to, "" above the items
 	meta ruleMetadata,
 ) (bool, bool, []fieldPatternMatch) {
 	switch b := branch.(type) {
+	case sigmaengine.NamedBranch:
+		return namedBranchEvidence(b, event, negated, meta)
+	case *sigmaengine.NamedBranch:
+		return namedBranchEvidence(*b, event, negated, meta)
 	case sigmaengine.NodeSimpleAnd:
 		allMatches := make([]fieldPatternMatch, 0)
 		for _, child := range b {
-			match, applicable, childMatches := evalBranchForEvidence(child, event, negated, meta)
+			match, applicable, childMatches := evalBranchForEvidence(child, event, negated, item, meta)
 			if !match || !applicable {
 				return match, applicable, nil
 			}
@@ -175,7 +197,7 @@ func evalBranchForEvidence(
 		anyMatch := false
 		allMatches := make([]fieldPatternMatch, 0)
 		for _, child := range b {
-			match, applicable, childMatches := evalBranchForEvidence(child, event, negated, meta)
+			match, applicable, childMatches := evalBranchForEvidence(child, event, negated, item, meta)
 			if applicable {
 				oneApplicable = true
 			}
@@ -189,41 +211,41 @@ func evalBranchForEvidence(
 		}
 		return false, oneApplicable, nil
 	case *sigmaengine.NodeAnd:
-		leftMatch, leftApplicable, leftMatches := evalBranchForEvidence(b.L, event, negated, meta)
+		leftMatch, leftApplicable, leftMatches := evalBranchForEvidence(b.L, event, negated, item, meta)
 		if !leftMatch {
 			return false, leftApplicable, nil
 		}
-		rightMatch, rightApplicable, rightMatches := evalBranchForEvidence(b.R, event, negated, meta)
+		rightMatch, rightApplicable, rightMatches := evalBranchForEvidence(b.R, event, negated, item, meta)
 		if !rightMatch || !rightApplicable {
 			return rightMatch, rightApplicable, nil
 		}
 		return true, leftApplicable && rightApplicable, append(leftMatches, rightMatches...)
 	case sigmaengine.NodeAnd:
-		leftMatch, leftApplicable, leftMatches := evalBranchForEvidence(b.L, event, negated, meta)
+		leftMatch, leftApplicable, leftMatches := evalBranchForEvidence(b.L, event, negated, item, meta)
 		if !leftMatch {
 			return false, leftApplicable, nil
 		}
-		rightMatch, rightApplicable, rightMatches := evalBranchForEvidence(b.R, event, negated, meta)
+		rightMatch, rightApplicable, rightMatches := evalBranchForEvidence(b.R, event, negated, item, meta)
 		if !rightMatch || !rightApplicable {
 			return rightMatch, rightApplicable, nil
 		}
 		return true, leftApplicable && rightApplicable, append(leftMatches, rightMatches...)
 	case *sigmaengine.NodeOr:
-		leftMatch, leftApplicable, leftMatches := evalBranchForEvidence(b.L, event, negated, meta)
+		leftMatch, leftApplicable, leftMatches := evalBranchForEvidence(b.L, event, negated, item, meta)
 		if leftMatch {
 			return true, leftApplicable, leftMatches
 		}
-		rightMatch, rightApplicable, rightMatches := evalBranchForEvidence(b.R, event, negated, meta)
+		rightMatch, rightApplicable, rightMatches := evalBranchForEvidence(b.R, event, negated, item, meta)
 		return rightMatch, leftApplicable || rightApplicable, rightMatches
 	case sigmaengine.NodeOr:
-		leftMatch, leftApplicable, leftMatches := evalBranchForEvidence(b.L, event, negated, meta)
+		leftMatch, leftApplicable, leftMatches := evalBranchForEvidence(b.L, event, negated, item, meta)
 		if leftMatch {
 			return true, leftApplicable, leftMatches
 		}
-		rightMatch, rightApplicable, rightMatches := evalBranchForEvidence(b.R, event, negated, meta)
+		rightMatch, rightApplicable, rightMatches := evalBranchForEvidence(b.R, event, negated, item, meta)
 		return rightMatch, leftApplicable || rightApplicable, rightMatches
 	case *sigmaengine.NodeNot:
-		match, applicable, _ := evalBranchForEvidence(b.B, event, !negated, meta)
+		match, applicable, _ := evalBranchForEvidence(b.B, event, !negated, item, meta)
 		if !applicable {
 			// The negated branch's fields are absent: its negation is true,
 			// as in the engine's NodeNot.Match.
@@ -231,7 +253,7 @@ func evalBranchForEvidence(
 		}
 		return !match, true, nil
 	case sigmaengine.NodeNot:
-		match, applicable, _ := evalBranchForEvidence(b.B, event, !negated, meta)
+		match, applicable, _ := evalBranchForEvidence(b.B, event, !negated, item, meta)
 		if !applicable {
 			// The negated branch's fields are absent: its negation is true,
 			// as in the engine's NodeNot.Match.
@@ -243,13 +265,13 @@ func evalBranchForEvidence(
 		if !match || !applicable || negated {
 			return match, applicable, nil
 		}
-		return true, true, collectSelectionEvidence(*b, event, meta)
+		return true, true, collectSelectionEvidence(*b, event, item, meta)
 	case sigmaengine.Selection:
 		match, applicable := b.Match(event)
 		if !match || !applicable || negated {
 			return match, applicable, nil
 		}
-		return true, true, collectSelectionEvidence(b, event, meta)
+		return true, true, collectSelectionEvidence(b, event, item, meta)
 	default:
 		match, applicable := branch.Match(event)
 		if !match || !applicable || negated {
@@ -259,7 +281,25 @@ func evalBranchForEvidence(
 	}
 }
 
-func collectSelectionEvidence(sel sigmaengine.Selection, event sigmaengine.Event, meta ruleMetadata) []fieldPatternMatch {
+// namedBranchEvidence evaluates one detection item and labels its evidence
+// with the item's name.
+func namedBranchEvidence(
+	n sigmaengine.NamedBranch,
+	event sigmaengine.Event,
+	negated bool,
+	meta ruleMetadata,
+) (bool, bool, []fieldPatternMatch) {
+	match, applicable, matches := evalBranchForEvidence(n.B, event, negated, n.Name, meta)
+	if !match || !applicable || negated {
+		return match, applicable, nil
+	}
+	if len(matches) == 0 {
+		matches = []fieldPatternMatch{{Selection: n.Name}}
+	}
+	return true, true, matches
+}
+
+func collectSelectionEvidence(sel sigmaengine.Selection, event sigmaengine.Event, detectionItem string, meta ruleMetadata) []fieldPatternMatch {
 	matches := make([]fieldPatternMatch, 0)
 
 	for _, item := range sel.S {
@@ -272,14 +312,15 @@ func collectSelectionEvidence(sel sigmaengine.Selection, event sigmaengine.Event
 			continue
 		}
 
-		patterns := meta.matchingRulePatterns(item.Key, value)
+		patterns := meta.matchingRulePatterns(detectionItem, item.Key, value)
 		if len(patterns) == 0 {
 			patterns = describeStringMatcherPatterns(item.Pattern, value)
 		}
 		for _, pattern := range patterns {
 			matches = append(matches, fieldPatternMatch{
-				Field:   item.Key,
-				Pattern: pattern,
+				Selection: detectionItem,
+				Field:     item.Key,
+				Pattern:   pattern,
 			})
 		}
 	}
@@ -294,14 +335,15 @@ func collectSelectionEvidence(sel sigmaengine.Selection, event sigmaengine.Event
 			continue
 		}
 
-		patterns := meta.matchingRulePatterns(item.Key, strconv.Itoa(value))
+		patterns := meta.matchingRulePatterns(detectionItem, item.Key, strconv.Itoa(value))
 		if len(patterns) == 0 {
 			patterns = describeNumMatcherPatterns(item.Pattern, value)
 		}
 		for _, pattern := range patterns {
 			matches = append(matches, fieldPatternMatch{
-				Field:   item.Key,
-				Pattern: pattern,
+				Selection: detectionItem,
+				Field:     item.Key,
+				Pattern:   pattern,
 			})
 		}
 	}
@@ -359,7 +401,11 @@ func selectionIntValue(value interface{}) (int, bool) {
 	}
 }
 
-func (m ruleMetadata) matchingRulePatterns(field, eventValue string) []string {
+// matchingRulePatterns returns the rule's patterns for field that match
+// eventValue, as the rule writes them. Only patterns of the given detection
+// item count: another item, or a filter, may test the same field. An empty item
+// takes the patterns of all items.
+func (m ruleMetadata) matchingRulePatterns(item, field, eventValue string) []string {
 	if len(m.FieldPatterns) == 0 {
 		return nil
 	}
@@ -370,7 +416,7 @@ func (m ruleMetadata) matchingRulePatterns(field, eventValue string) []string {
 
 	out := make([]string, 0)
 	for _, candidate := range candidates {
-		if candidate.matches(eventValue) {
+		if (item == "" || candidate.Item == item) && candidate.matches(eventValue) {
 			out = append(out, candidate.Pattern)
 		}
 	}
@@ -454,6 +500,7 @@ func formatMatchEvidence(matches []fieldPatternMatch) ([]string, map[string][]st
 	}
 
 	detailMap := make(map[string][]string)
+	matchStrings := make([]string, 0, len(matches))
 	for _, match := range matches {
 		field := strings.TrimSpace(match.Field)
 		pattern := match.Pattern
@@ -461,24 +508,23 @@ func formatMatchEvidence(matches []fieldPatternMatch) ([]string, map[string][]st
 			continue
 		}
 		detailMap[field] = append(detailMap[field], pattern)
+		text := fmt.Sprintf("'%s' in %s", strings.ReplaceAll(pattern, "'", "\\'"), field)
+		if match.Selection != "" {
+			text = match.Selection + ": " + text
+		}
+		matchStrings = append(matchStrings, text)
 	}
 	if len(detailMap) == 0 {
 		return nil, nil, nil
 	}
 
 	fields := make([]string, 0, len(detailMap))
-	matchStrings := make([]string, 0)
 	for field, patterns := range detailMap {
 		fields = append(fields, field)
-		patterns = uniqueStrings(patterns)
-		detailMap[field] = patterns
-		for _, pattern := range patterns {
-			matchStrings = append(matchStrings, fmt.Sprintf("'%s' in %s", strings.ReplaceAll(pattern, "'", "\\'"), field))
-		}
+		detailMap[field] = uniqueStrings(patterns)
 	}
 	sort.Strings(fields)
-	sort.Strings(matchStrings)
-	return fields, detailMap, matchStrings
+	return fields, detailMap, uniqueStrings(matchStrings)
 }
 
 func uniqueStrings(in []string) []string {
@@ -511,7 +557,14 @@ func extractDetectionFieldPatterns(detection sigmaengine.Detection, noCollapseWS
 		if strings.EqualFold(key, "condition") {
 			continue
 		}
-		collectFieldPatternsFromSelectionValue(out, value, noCollapseWS)
+		item := make(map[string][]ruleFieldPattern)
+		collectFieldPatternsFromSelectionValue(item, value, noCollapseWS)
+		for field, patterns := range item {
+			for _, p := range patterns {
+				p.Item = key
+				out[field] = append(out[field], p)
+			}
+		}
 	}
 	if len(out) == 0 {
 		return nil

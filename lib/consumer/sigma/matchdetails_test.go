@@ -399,25 +399,25 @@ func TestRuleMetadataMatchingRulePatterns(t *testing.T) {
 	}
 
 	// Should match endswith /whoami.
-	got := meta.matchingRulePatterns("Image", "/usr/bin/whoami")
+	got := meta.matchingRulePatterns("selection", "Image", "/usr/bin/whoami")
 	if len(got) != 1 || got[0] != "/whoami" {
 		t.Fatalf("matchingRulePatterns(Image) = %v, want [/whoami]", got)
 	}
 
 	// Should match contains /all.
-	got = meta.matchingRulePatterns("CommandLine", "whoami /all")
+	got = meta.matchingRulePatterns("selection", "CommandLine", "whoami /all")
 	if len(got) != 1 || got[0] != " /all" {
 		t.Fatalf("matchingRulePatterns(CommandLine) = %v, want [ /all]", got)
 	}
 
 	// Non-matching value.
-	got = meta.matchingRulePatterns("Image", "/usr/bin/ls")
+	got = meta.matchingRulePatterns("selection", "Image", "/usr/bin/ls")
 	if len(got) != 0 {
 		t.Fatalf("matchingRulePatterns(non-match) = %v, want empty", got)
 	}
 
 	// Unknown field.
-	got = meta.matchingRulePatterns("UnknownField", "anything")
+	got = meta.matchingRulePatterns("selection", "UnknownField", "anything")
 	if len(got) != 0 {
 		t.Fatalf("matchingRulePatterns(unknown) = %v, want empty", got)
 	}
@@ -425,7 +425,7 @@ func TestRuleMetadataMatchingRulePatterns(t *testing.T) {
 
 func TestRuleMetadataMatchingRulePatternsEmptyMap(t *testing.T) {
 	meta := ruleMetadata{}
-	got := meta.matchingRulePatterns("Image", "/usr/bin/whoami")
+	got := meta.matchingRulePatterns("selection", "Image", "/usr/bin/whoami")
 	if got != nil {
 		t.Fatalf("expected nil for empty FieldPatterns, got %v", got)
 	}

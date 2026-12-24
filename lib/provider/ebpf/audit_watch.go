@@ -31,6 +31,21 @@ type watchRule struct {
 	kernelPrefixes []string
 }
 
+// String returns the rule in auditctl syntax. Unlike auditctl, a pattern may
+// hold wildcards.
+func (r *watchRule) String() string {
+	perms := ""
+	for _, p := range []struct {
+		perm   accessPerm
+		letter string
+	}{{permRead, "r"}, {permWrite, "w"}, {permAttr, "a"}} {
+		if r.perms&p.perm != 0 {
+			perms += p.letter
+		}
+	}
+	return "-w " + r.pattern + " -p " + perms + " -k " + r.key
+}
+
 // hiddenHomePrefix is registered in the kernel filter with the "requires a
 // hidden path component" flag so that /home/*/.bashrc style watches stay cheap.
 const hiddenHomePrefix = "/home/"
@@ -188,6 +203,14 @@ func execKey(binPath string) string {
 	return ""
 }
 
+// execRule returns the watch that execKey's key for binPath stands for.
+func execRule(binPath, key string) string {
+	if key == "" {
+		return ""
+	}
+	return "-w " + binPath + " -p x -k " + key
+}
+
 // connectKey is the key used by the upstream audit.rules for connect(2).
 func connectKey(isIPv6 bool) string {
 	if isIPv6 {
@@ -205,19 +228,18 @@ func newWatchSet(rules []watchRule) *watchSet {
 	return &watchSet{rules: rules}
 }
 
-// match returns the key of the first rule that covers name for the given
-// access intent.
-func (w *watchSet) match(name string, intent accessPerm) (string, bool) {
+// match returns the first rule that covers name for the given access intent.
+func (w *watchSet) match(name string, intent accessPerm) (*watchRule, bool) {
 	for i := range w.rules {
 		r := &w.rules[i]
 		if r.perms&intent == 0 {
 			continue
 		}
 		if globMatch(r.pattern, name) {
-			return r.key, true
+			return r, true
 		}
 	}
-	return "", false
+	return nil, false
 }
 
 // kernelPrefixes returns the deduplicated prefixes for the in-kernel filter

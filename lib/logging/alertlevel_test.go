@@ -15,7 +15,7 @@ func alertEntry(level AlertLevel) *log.Entry {
 		Time:    time.Date(2026, 3, 14, 12, 0, 0, 0, time.UTC),
 		Level:   level.LogLevel(),
 		Message: "Sigma match",
-		Data:    log.Fields{LevelKey: level, "sigma_rule": "r1"},
+		Data:    log.Fields{LevelKey: level, "rule_id": "r1"},
 	}
 }
 
@@ -112,22 +112,22 @@ func TestStatusLinesKeepLogrusLevel(t *testing.T) {
 }
 
 func TestAddEventField(t *testing.T) {
-	fields := log.Fields{"sigma_rule": "r1", LevelKey: LevelHigh}
+	fields := log.Fields{"rule_id": "r1", LevelKey: LevelHigh}
 	AddEventField(fields, "Image", "/bin/sh")
-	AddEventField(fields, "sigma_rule", "forged")
+	AddEventField(fields, "rule_id", "forged")
 	AddEventField(fields, "message", "sshd line")
 	AddEventField(fields, "timestamp", "event ts")
 	AddEventField(fields, "level", "event level")
-	AddEventField(fields, "sigma_rule", "dropped: event_sigma_rule is taken")
+	AddEventField(fields, "rule_id", "dropped: event_rule_id is taken")
 
 	want := log.Fields{
-		"sigma_rule":       "r1",
-		LevelKey:           LevelHigh,
-		"Image":            "/bin/sh",
-		"event_sigma_rule": "forged",
-		"event_message":    "sshd line",
-		"event_timestamp":  "event ts",
-		"event_level":      "event level",
+		"rule_id":         "r1",
+		LevelKey:          LevelHigh,
+		"Image":           "/bin/sh",
+		"event_rule_id":   "forged",
+		"event_message":   "sshd line",
+		"event_timestamp": "event ts",
+		"event_level":     "event level",
 	}
 	if len(fields) != len(want) {
 		t.Fatalf("fields = %v, want %v", fields, want)

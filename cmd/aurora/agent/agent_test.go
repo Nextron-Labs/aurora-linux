@@ -5,14 +5,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
+	"github.com/Nextron-Labs/aurora-linux/lib/logging/alerttest"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	auditprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/audit"
+	ebpfprovider "github.com/Nextron-Labs/aurora-linux/lib/provider/ebpf"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -120,7 +123,7 @@ func TestConfigureLoggingJSONSplitsDiagnosticsAndNDJSON(t *testing.T) {
 	}
 
 	log.WithField("phase", "startup").Info("diagnostic line")
-	matchLogger.WithField("sigma_rule", "rule-1").Warn("Sigma match")
+	matchLogger.WithField("rule_id", "rule-1").Warn("Sigma match")
 
 	if err := stdoutW.Close(); err != nil {
 		t.Fatalf("closing stdout writer failed: %v", err)
@@ -147,7 +150,7 @@ func TestConfigureLoggingJSONSplitsDiagnosticsAndNDJSON(t *testing.T) {
 	if !strings.Contains(stderrText, "diagnostic line") {
 		t.Fatalf("expected diagnostics in stderr, got %q", stderrText)
 	}
-	if strings.Contains(stderrText, `"sigma_rule"`) {
+	if strings.Contains(stderrText, `"rule_id"`) {
 		t.Fatalf("NDJSON leaked into stderr: %q", stderrText)
 	}
 	if !strings.HasSuffix(stderrText, "\n") {
@@ -180,11 +183,70 @@ func TestConfigureLoggingJSONSplitsDiagnosticsAndNDJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &payload); err != nil {
 		t.Fatalf("stdout line is not valid JSON: %v (line=%q)", err, lines[0])
 	}
-	if got, _ := payload["sigma_rule"].(string); got != "rule-1" {
-		t.Fatalf("stdout JSON sigma_rule = %q, want rule-1", got)
+	if got, _ := payload["rule_id"].(string); got != "rule-1" {
+		t.Fatalf("stdout JSON rule_id = %q, want rule-1", got)
 	}
 	if got, _ := payload["message"].(string); got != "Sigma match" {
 		t.Fatalf("stdout JSON message = %q, want Sigma match", got)
+	}
+}
+
+// Aurora's copies of one alert on stdout and in the log file carry the same
+// alert_id and context, and match the published schema.
+func TestOutputsShareTheAlertContext(t *testing.T) {
+	origStdout := os.Stdout
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = stdoutW
+	standard := log.StandardLogger()
+	origOut, origFormatter, origLevel := standard.Out, standard.Formatter, standard.GetLevel()
+	t.Cleanup(func() {
+		os.Stdout = origStdout
+		standard.SetOutput(origOut)
+		standard.SetFormatter(origFormatter)
+		standard.SetLevel(origLevel)
+	})
+
+	params := DefaultParameters()
+	params.JSONOutput = true
+	params.Version = "v1.2.3"
+	params.LogFile = filepath.Join(t.TempDir(), "aurora.log")
+	params.LogFileFormat = "json"
+	a := New(params)
+	matchLogger, err := a.configureLogging()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &tamperGuard{logger: matchLogger}
+	g.alert(ebpfprovider.TamperAlert{Time: time.Now(), Kind: "ptrace", Severity: ebpfprovider.SeverityHigh,
+		Message: "ptrace attach", Fields: map[string]string{"actor_pid": "42", "alert_type": "forged"}})
+	a.closeLogFile()
+	_ = stdoutW.Close()
+	stdout, err := io.ReadAll(stdoutR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(params.LogFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fromStdout, fromFile := alerttest.Decode(t, string(stdout)), alerttest.Decode(t, string(file))
+	if len(fromStdout) != 1 || len(fromFile) != 1 {
+		t.Fatalf("got %d alerts on stdout and %d in the file, want 1 each", len(fromStdout), len(fromFile))
+	}
+	if !reflect.DeepEqual(fromStdout[0], fromFile[0]) {
+		t.Errorf("stdout %v\n  file %v", fromStdout[0], fromFile[0])
+	}
+	for k, want := range map[string]string{
+		"alert_type": "tamper", "agent_run_id": a.alertContext.RunID, "agent_version": "1.2.3",
+		"actor_pid": "42", "event_alert_type": "forged",
+	} {
+		if fromFile[0][k] != want {
+			t.Errorf("%s = %v, want %q", k, fromFile[0][k], want)
+		}
 	}
 }
 

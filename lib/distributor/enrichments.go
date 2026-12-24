@@ -35,6 +35,15 @@ func enrichParentFields(fields enrichment.DataFieldsMap, correlator *enrichment.
 		return
 	}
 
+	// The eBPF listener has looked the parent up itself, checking start times.
+	// If it left the parent out, the entry under the parent's pid is another
+	// process's.
+	if pid, err := strconv.ParseUint(fields.Value("ProcessId").String, 10, 32); err == nil {
+		if self := correlator.Lookup(uint32(pid)); self != nil && self.StartNs != 0 {
+			return
+		}
+	}
+
 	ppidVal := fields.Value("ParentProcessId")
 	if !ppidVal.Valid {
 		return
