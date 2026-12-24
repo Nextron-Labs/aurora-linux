@@ -46,6 +46,9 @@ var hookCoverage = map[string][]string{
 	"sc_personality64": {"audit_personality"},
 	"sc_memfd64":       {"audit_memfd_create"},
 	"sc_delmod64":      {"audit_delete_module"},
+	// no tracepoint fallback: new coverage
+	"hook_fix_setuid": nil, "hook_capset": nil, "hook_sb_mount": nil, "hook_socket_listen": nil,
+	"sc_iouring64": nil,
 }
 
 // forceLegacyHooks selects the legacy (no bpf_loop) hook programs even on new
@@ -60,12 +63,20 @@ var kernelFuncLookup = func() (func(name string) bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return funcLookupIn(spec), nil
+}
+
+// funcLookupIn reports whether spec has exactly one function of a name.
+func funcLookupIn(spec *btf.Spec) func(name string) bool {
 	return func(name string) bool {
 		var fn *btf.Func
 		err := spec.TypeByName(name, &fn)
-		// Only a definite "not found" counts as missing.
-		return !errors.Is(err, btf.ErrNotFound)
-	}, nil
+		// "Not found" is missing. A name that matches several functions (a
+		// static function defined in more than one file, such as
+		// __ia32_sys_delete_module on some kernels) cannot be resolved by
+		// fentry either: loading it fails the whole object.
+		return !errors.Is(err, btf.ErrNotFound) && !errors.Is(err, btf.ErrMultipleMatches)
+	}
 }
 
 // pruneMissingAttachTargets removes fentry/fexit programs whose target
