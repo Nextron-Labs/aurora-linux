@@ -12,6 +12,7 @@ import (
 
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 	"github.com/Nextron-Labs/aurora-linux/lib/logging/alerttest"
+	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 )
 
 // alertsFor loads one rule and returns the alerts it raises on an event.
@@ -156,26 +157,58 @@ detection:
 	}
 }
 
-// The example in docs/configuration.md has the fields of a real alert.
-func TestDocumentedAlertMatchesTheSchema(t *testing.T) {
-	doc, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "configuration.md"))
-	if err != nil {
-		t.Fatal(err)
+// Every JSON example in the docs has the fields of a real alert.
+func TestDocumentedAlertsMatchTheSchema(t *testing.T) {
+	for file, want := range map[string]int{"configuration.md": 1, "log-format.md": 5} {
+		doc, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocks := strings.Split(string(doc), "```json\n")[1:]
+		if len(blocks) != want {
+			t.Errorf("%s has %d JSON examples, want %d", file, len(blocks), want)
+		}
+		for _, block := range blocks {
+			example, _, _ := strings.Cut(block, "```")
+			var line bytes.Buffer
+			if err := json.Compact(&line, []byte(example)); err != nil {
+				t.Fatalf("%s: %v\n%s", file, err, example)
+			}
+			alerttest.Decode(t, line.String())
+		}
 	}
-	_, example, ok := strings.Cut(string(doc), "## Alert format")
-	if ok {
-		_, example, ok = strings.Cut(example, "```json\n")
+}
+
+// Without these a reader has to guess the kind of event from its fields.
+func TestSigmaAlertNamesTheEventType(t *testing.T) {
+	alerts := alertsFor(t, `title: Event type
+id: 2f6b8d10-3c5e-4a7f-8b92-6d1e0c4a5f38
+level: low
+tags: [attack.execution]
+logsource: {product: linux, category: process_creation}
+detection:
+  selection: {Image|endswith: /id}
+  condition: selection
+`, &testEvent{
+		id:     provider.EventIdentifier{ProviderName: "LinuxEBPF", EventID: 1},
+		source: "LinuxEBPF:ProcessExec",
+		ts:     time.Unix(1700000000, 0).UTC(),
+		// The event's own fields of these names must not replace Aurora's.
+		fields: fieldsOf("Image", "/usr/bin/id", "event_id", "7", "event_source", "forged"),
+	})
+	if len(alerts) != 1 {
+		t.Fatalf("got %d alerts, want 1", len(alerts))
 	}
-	example, _, closed := strings.Cut(example, "```")
-	if !ok || !closed {
-		t.Fatal("no JSON example under \"Alert format\"")
+	for k, want := range map[string]any{
+		"event_id": 1.0, "event_source": "LinuxEBPF:ProcessExec",
+		"event_event_id": "7", "event_event_source": "forged",
+	} {
+		if alerts[0][k] != want {
+			t.Errorf("%s = %v, want %v", k, alerts[0][k], want)
+		}
 	}
-	var line bytes.Buffer
-	if err := json.Compact(&line, []byte(example)); err != nil {
-		t.Fatal(err)
-	}
-	if alerts := alerttest.Decode(t, line.String()); len(alerts) != 1 || alerts[0]["alert_type"] != "sigma" {
-		t.Errorf("example = %v", alerts)
+	if _, ok := alerts[0]["sigma_tags"]; ok || !reflect.DeepEqual(stringsIn(alerts[0]["rule_tags"]), []string{"attack.execution"}) {
+		t.Errorf("sigma_tags = %v, rule_tags = %v; want the tags in rule_tags only", alerts[0]["sigma_tags"], alerts[0]["rule_tags"])
 	}
 }
 

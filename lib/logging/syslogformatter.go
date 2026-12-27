@@ -14,7 +14,7 @@ type SyslogFormatter struct {
 	TimestampFormat string
 	Hostname        string
 	AppName         string
-	Facility        int
+	Facility        int // 1 to 23; anything else means 1 (user)
 }
 
 // Format renders a log entry as a single syslog line.
@@ -35,7 +35,9 @@ func (f *SyslogFormatter) Format(entry *log.Entry) ([]byte, error) {
 	}
 
 	facility := f.Facility
-	if facility < 0 || facility > 23 {
+	// 0 is the kernel's facility, which programs may not use (RFC 5424,
+	// section 6.2.1), and the value when none is set.
+	if facility < 1 || facility > 23 {
 		facility = 1 // user-level messages
 	}
 	severity := severityForLevel(entry.Level)

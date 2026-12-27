@@ -666,14 +666,21 @@ func BenchmarkLookupRuleLevel(b *testing.B) {
 }
 
 type testEvent struct {
+	id     provider.EventIdentifier
+	source string // "test" if empty
 	ts     time.Time
 	fields enrichment.DataFieldsMap
 }
 
-func (e *testEvent) ID() provider.EventIdentifier { return provider.EventIdentifier{} }
+func (e *testEvent) ID() provider.EventIdentifier { return e.id }
 func (e *testEvent) Process() uint32              { return 0 }
-func (e *testEvent) Source() string               { return "test" }
-func (e *testEvent) Time() time.Time              { return e.ts }
+func (e *testEvent) Source() string {
+	if e.source == "" {
+		return "test"
+	}
+	return e.source
+}
+func (e *testEvent) Time() time.Time { return e.ts }
 func (e *testEvent) Value(fieldname string) enrichment.DataValue {
 	return e.fields.Value(fieldname)
 }

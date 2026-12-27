@@ -912,6 +912,10 @@ func TestFormatterForOutputFormat(t *testing.T) {
 	if syslogF == nil {
 		t.Fatal("expected non-nil formatter for syslog")
 	}
+	line, err := syslogF.Format(&log.Entry{Level: log.InfoLevel, Message: "x"})
+	if err != nil || !strings.HasPrefix(string(line), "<14>1 ") {
+		t.Errorf("syslog line = %q, %v; want facility user (<14>1)", line, err)
+	}
 
 	// Unknown should default to syslog.
 	defaultF := formatterForOutputFormat("unknown")
