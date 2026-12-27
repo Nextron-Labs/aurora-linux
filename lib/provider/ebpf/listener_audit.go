@@ -53,8 +53,8 @@ var hookCoverage = map[string][]string{
 func forceLegacyHooks() bool { return os.Getenv("AURORA_BPF_LEGACY") == "1" }
 
 // kernelFuncLookup reads the running kernel's BTF and returns a function that
-// reports whether the kernel has a function of that name. A variable so tests
-// can replace it.
+// reports whether fentry can attach to the function of that name (see
+// funcLookupIn). A variable so tests can replace it.
 var kernelFuncLookup = func() (func(name string) bool, error) {
 	spec, err := btf.LoadKernelSpec()
 	if err != nil {
@@ -80,8 +80,9 @@ func funcLookupIn(spec *btf.Spec) func(name string) bool {
 // function does not exist in this kernel: the security_path_* hooks on kernels
 // built without CONFIG_SECURITY_PATH (e.g. the Docker Desktop / LinuxKit
 // kernel), or the __ia32_* / compat syscall entry points without 32-bit
-// support. The kernel rejects loading such a program, and that fails the whole
-// collection, so a single missing target would otherwise cost every hook in
+// support. It also removes those whose target name is ambiguous (see
+// funcLookupIn). Such a program cannot be loaded, and that fails the whole
+// collection, so a single unusable target would otherwise cost every hook in
 // the object. A pruned program is never attached, so the tracepoints it would
 // have covered stay active (see hookCoverage).
 func pruneMissingAttachTargets(spec *ebpf.CollectionSpec, object string) {
@@ -104,7 +105,7 @@ func pruneMissingAttachTargets(spec *ebpf.CollectionSpec, object string) {
 	for _, name := range candidates {
 		if target := spec.Programs[name].AttachTo; !exists(target) {
 			log.WithFields(log.Fields{"object": object, "program": name, "hook": target}).
-				Debug("Hook target not in this kernel; skipping program and keeping tracepoint fallback")
+				Debug("Hook target missing or ambiguous in this kernel; skipping program and keeping tracepoint fallback")
 			delete(spec.Programs, name)
 		}
 	}
@@ -448,6 +449,7 @@ func (l *Listener) readHookEvents(callback func(event provider.Event)) {
 			l.registry.requestRefresh()
 		}
 		events := auditRecordsForHook(&raw, proc, l.auditWatch, l.registry, func(string) { l.registry.requestRefresh() })
+		l.withProcess(events, proc, raw.StartNs, raw.ExecID, raw.TimestampNs)
 		if len(events) > 0 && (raw.Op == hookOpUnlink || raw.Op == hookOpRmdir) {
 			// A watched object went away: re-sync its inode watch (restored if
 			// the removal failed after the security hook).
@@ -484,6 +486,7 @@ func (l *Listener) parseAuditEvents(data []byte) ([]provider.Event, error) {
 		watches = newWatchSet(defaultAuditWatches)
 	}
 	events := auditRecordsForSyscall(&raw, proc, watches, fileBirthTime)
+	l.withProcess(events, proc, raw.StartNs, 0, raw.TimestampNs)
 	if len(events) > 0 && isRemovalOp(raw.Op) {
 		// Kernels without the security_path_* hooks report removals and
 		// renames here: re-sync the inode watches of the names involved.
@@ -518,8 +521,9 @@ func (l *Listener) auditEventsForExec(d *execDetails, ts time.Time) []provider.E
 		cwd:  d.cwd,
 		ts:   ts,
 	}
-	l.idents.put(proc.pid, procIdentity{startNs: d.raw.StartNs, execID: d.raw.ExecID, exe: proc.exe, auid: proc.auid})
-	return auditRecordsForExec(proc, d.filename, d.argv)
+	events := auditRecordsForExec(proc, d.filename, d.argv)
+	l.withProcess(events, proc, d.raw.StartNs, d.raw.ExecID, d.raw.TimestampNs)
+	return events
 }
 
 func auditLoginUID(pid uint32) string { return auditLoginUIDValue(readLoginUID(pid)) }
