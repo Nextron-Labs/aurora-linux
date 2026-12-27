@@ -60,12 +60,20 @@ var kernelFuncLookup = func() (func(name string) bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return funcLookupIn(spec), nil
+}
+
+// funcLookupIn reports whether spec has exactly one function of a name.
+func funcLookupIn(spec *btf.Spec) func(name string) bool {
 	return func(name string) bool {
 		var fn *btf.Func
 		err := spec.TypeByName(name, &fn)
-		// Only a definite "not found" counts as missing.
-		return !errors.Is(err, btf.ErrNotFound)
-	}, nil
+		// "Not found" is missing. A name that matches several functions (a
+		// static function defined in more than one file, such as
+		// __ia32_sys_delete_module on some kernels) cannot be resolved by
+		// fentry either: loading it fails the whole object.
+		return !errors.Is(err, btf.ErrNotFound) && !errors.Is(err, btf.ErrMultipleMatches)
+	}
 }
 
 // pruneMissingAttachTargets removes fentry/fexit programs whose target
@@ -440,7 +448,6 @@ func (l *Listener) readHookEvents(callback func(event provider.Event)) {
 			l.registry.requestRefresh()
 		}
 		events := auditRecordsForHook(&raw, proc, l.auditWatch, l.registry, func(string) { l.registry.requestRefresh() })
-		l.withProcess(events, proc, raw.StartNs, raw.ExecID, raw.TimestampNs)
 		if len(events) > 0 && (raw.Op == hookOpUnlink || raw.Op == hookOpRmdir) {
 			// A watched object went away: re-sync its inode watch (restored if
 			// the removal failed after the security hook).
@@ -477,7 +484,6 @@ func (l *Listener) parseAuditEvents(data []byte) ([]provider.Event, error) {
 		watches = newWatchSet(defaultAuditWatches)
 	}
 	events := auditRecordsForSyscall(&raw, proc, watches, fileBirthTime)
-	l.withProcess(events, proc, raw.StartNs, 0, raw.TimestampNs)
 	if len(events) > 0 && isRemovalOp(raw.Op) {
 		// Kernels without the security_path_* hooks report removals and
 		// renames here: re-sync the inode watches of the names involved.
@@ -512,9 +518,8 @@ func (l *Listener) auditEventsForExec(d *execDetails, ts time.Time) []provider.E
 		cwd:  d.cwd,
 		ts:   ts,
 	}
-	events := auditRecordsForExec(proc, d.filename, d.argv)
-	l.withProcess(events, proc, d.raw.StartNs, d.raw.ExecID, d.raw.TimestampNs)
-	return events
+	l.idents.put(proc.pid, procIdentity{startNs: d.raw.StartNs, execID: d.raw.ExecID, exe: proc.exe, auid: proc.auid})
+	return auditRecordsForExec(proc, d.filename, d.argv)
 }
 
 func auditLoginUID(pid uint32) string { return auditLoginUIDValue(readLoginUID(pid)) }
