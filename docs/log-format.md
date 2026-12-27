@@ -2,7 +2,7 @@
 
 This is the specification of Aurora's alerts: the fields of every alert type, their meaning and how each output writes them. The JSON layout is also available as a JSON Schema: [alert-schema.json](alert-schema.json).
 
-It applies to versions after v0.3.0. Earlier versions had `sigma_rule` and `sigma_title` instead of `rule_id` and `rule_title`, and lacked `alert_id`, the `agent_*` fields and `sigma_match_selections`.
+It applies to v0.4.0 and later. Earlier versions had `sigma_rule` and `sigma_title` instead of `rule_id` and `rule_title`, and lacked `alert_id`, the `agent_*` fields and `sigma_match_selections`.
 
 - [Examples](#examples)
 - [General rules](#general-rules)
