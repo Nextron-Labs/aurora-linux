@@ -81,7 +81,7 @@ Abridged JSON output for the SigmaHQ rule "Decode Base64 Encoded Text":
 }
 ```
 
-Full alerts also carry the rule's metadata and every event field. See [Alert format](docs/configuration.md#alert-format).
+Full alerts also carry the rule's metadata and every event field. See [Log format](docs/log-format.md).
 
 ## Configuration
 
@@ -131,7 +131,8 @@ A cron job can do this every night, see [Installation](docs/installation.md#sche
 ## Documentation
 
 - [Installation](docs/installation.md): packages, building from source, the service, updates
-- [Configuration](docs/configuration.md): all flags, the config file, alert format
+- [Configuration](docs/configuration.md): all flags, the config file
+- [Log format](docs/log-format.md): all alert fields, examples, JSON Schema
 - [Detection](docs/detection.md): event sources, auditd-style records, IOCs, syslog, kernel support
 - [Anti-tamper](docs/anti-tamper.md): what is detected and blocked, and the limits
 - [Developer guide](docs/DEVELOPER.md): code structure, design decisions, testing

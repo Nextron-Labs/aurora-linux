@@ -102,74 +102,26 @@ The systemd service doesn't use a config file. It takes its flags from `/opt/aur
 
 ## Alert format
 
-A complete Sigma alert in JSON (`--json`):
+An alert in JSON (`--json`), shortened:
 
 ```json
 {
+  "timestamp": "2026-12-27T18:45:25.496204117Z",
   "level": "low",
   "message": "Sigma match",
   "alert_type": "sigma",
   "alert_id": "04e81d8d-51dc-4369-a3ee-1ddcfeec2dfe",
-  "agent_run_id": "R-31xj6y01vqz6",
+  "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.3.0",
-  "sigma_tags": ["attack.stealth", "attack.t1027"],
-  "sigma_match_selections": ["selection"],
-  "sigma_match_fields": ["CommandLine", "Image"],
-  "sigma_match_details": {
-    "CommandLine": ["-d"],
-    "Image": ["/base64"]
-  },
-  "sigma_match_strings": ["selection: '-d' in CommandLine", "selection: '/base64' in Image"],
+  "agent_version": "0.4.0",
   "rule_id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "rule_title": "Decode Base64 Encoded Text",
-  "rule_level": "low",
-  "rule_status": "test",
-  "rule_author": "Daniil Yugoslavskiy, oscd.community",
-  "rule_description": "Detects usage of base64 utility to decode arbitrary base64-encoded text",
-  "rule_date": "2020-10-19",
-  "rule_modified": "2021-11-27",
-  "rule_tags": ["attack.stealth", "attack.t1027"],
-  "rule_falsepositives": ["Legitimate activities"],
-  "rule_references": ["https://github.com/redcanaryco/atomic-red-team/blob/f339e7da7d05f6057fdfcdd3742bfcf365fee2a9/atomics/T1027/T1027.md"],
-  "rule_path": "/opt/aurora-linux/sigma-rules/rules/linux/process_creation/proc_creation_lnx_base64_decode.yml",
+  "sigma_match_strings": ["selection: '-d' in CommandLine", "selection: '/base64' in Image"],
   "Image": "/usr/bin/base64",
   "CommandLine": "base64 -d /tmp/encoded_payload.b64",
-  "CurrentDirectory": "/root",
   "ParentImage": "/usr/bin/bash",
-  "ParentCommandLine": "bash",
-  "User": "root",
-  "LogonId": "0",
-  "ProcessId": "8421",
-  "ParentProcessId": "8400",
-  "timestamp": "2026-11-30T12:00:00.018417Z"
+  "User": "root"
 }
 ```
 
-- **`alert_type`** is `sigma`, `ioc` or `tamper`.
-- **`alert_id`** is unique per alert and the same in every output, so copies of one alert can be matched up.
-- **`agent_run_id`** is new on every start of Aurora. The `Configuration` status line has it too. `agent_hostname` and `agent_version` say where the alert comes from.
-- **`level`** is the rule's level: `informational`, `low`, `medium`, `high` or `critical`. IOC and tamper alerts use the same scale. Aurora's own status lines keep `info`, `warning` and `error`.
-- **`timestamp`** is when the event happened.
-- **`rule_*`** fields say which rule matched and carry its metadata.
-- **`sigma_match_*`** fields say why it matched: the rule's detection items (`sigma_match_selections`) and, for each, the patterns and fields.
-- **`audit_rule`, `CommandLine`, `ParentImage`, `ParentCommandLine`** are added to alerts on [auditd-style records](detection.md#alerts-on-auditd-style-records).
-- **All other fields** come from the event. They are strings. An event field whose name collides with an alert field, or is `timestamp`, `level` or `message`, gets an `event_` prefix. A syslog line's text, for example, is in `event_message`.
-- **Secrets** in command lines (passwords, tokens, cookies) are redacted.
-
-All alerts follow one flat layout; only `sigma_match_details` is nested. [alert-schema.json](alert-schema.json) describes it as a JSON Schema, and Aurora's tests check its alerts against that schema.
-
-In text output the level is the word after the timestamp (`LOW Sigma match ...`). In syslog output it sets the severity:
-
-| Level | Syslog severity |
-|---|---|
-| critical | 2 (crit) |
-| high | 3 (err) |
-| medium | 4 (warning) |
-| low | 5 (notice) |
-| informational | 6 (info) |
-
-Other alert types:
-
-- **IOC alerts** have `alert_type=ioc`, `"message": "IOC match"` and the fields `ioc_type`, `ioc_field`, `ioc_value`, `ioc_score` and `ioc_level`. See [Detection](detection.md#ioc-matching).
-- **Tamper alerts** have `alert_type=tamper`, `tamper_kind`, `tamper_severity` and the actor's pid, executable and command line. See [Anti-tamper](anti-tamper.md).
+All fields, the other alert types and the text and syslog formats are specified in [Log format](log-format.md). There is also a [JSON Schema](alert-schema.json).

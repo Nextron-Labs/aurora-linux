@@ -1,0 +1,393 @@
+# Log format
+
+This is the specification of Aurora's alerts: the fields of every alert type, their meaning and how each output writes them. The JSON layout is also available as a JSON Schema: [alert-schema.json](alert-schema.json).
+
+It applies to versions after v0.3.0. Earlier versions had `sigma_rule` and `sigma_title` instead of `rule_id` and `rule_title`, and lacked `alert_id`, the `agent_*` fields and `sigma_match_selections`.
+
+- [Examples](#examples)
+- [General rules](#general-rules)
+- [Common fields](#common-fields)
+- [Sigma alerts](#sigma-alerts)
+- [Event fields](#event-fields)
+- [IOC alerts](#ioc-alerts)
+- [Tamper alerts](#tamper-alerts)
+- [Outputs](#outputs)
+- [Text and syslog format](#text-and-syslog-format)
+- [Status messages](#status-messages)
+- [Validating against the schema](#validating-against-the-schema)
+
+## Examples
+
+The examples are wrapped for reading. Aurora writes each alert on one line.
+
+### Sigma alert on a process start
+
+```json
+{
+  "timestamp": "2026-12-27T18:45:25.496204117Z",
+  "level": "low",
+  "message": "Sigma match",
+  "alert_type": "sigma",
+  "alert_id": "04e81d8d-51dc-4369-a3ee-1ddcfeec2dfe",
+  "agent_run_id": "R-s5ec9a3g81da",
+  "agent_hostname": "web01",
+  "agent_version": "0.4.0",
+  "rule_id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
+  "rule_title": "Decode Base64 Encoded Text",
+  "rule_level": "low",
+  "rule_status": "test",
+  "rule_author": "Daniil Yugoslavskiy, oscd.community",
+  "rule_description": "Detects usage of base64 utility to decode arbitrary base64-encoded text",
+  "rule_date": "2020-10-19",
+  "rule_modified": "2021-11-27",
+  "rule_tags": ["attack.stealth", "attack.t1027"],
+  "rule_falsepositives": ["Legitimate activities"],
+  "rule_references": ["https://github.com/redcanaryco/atomic-red-team/blob/f339e7da7d05f6057fdfcdd3742bfcf365fee2a9/atomics/T1027/T1027.md"],
+  "rule_path": "/opt/aurora-linux/sigma-rules/rules/linux/process_creation/proc_creation_lnx_base64_decode.yml",
+  "sigma_tags": ["attack.stealth", "attack.t1027"],
+  "sigma_match_selections": ["selection"],
+  "sigma_match_fields": ["CommandLine", "Image"],
+  "sigma_match_strings": ["selection: '-d' in CommandLine", "selection: '/base64' in Image"],
+  "sigma_match_details": {
+    "CommandLine": ["-d"],
+    "Image": ["/base64"]
+  },
+  "Image": "/usr/bin/base64",
+  "CommandLine": "base64 -d /tmp/encoded_payload.b64",
+  "CurrentDirectory": "/root",
+  "ParentImage": "/usr/bin/bash",
+  "ParentCommandLine": "bash",
+  "User": "root",
+  "LogonId": "0",
+  "ProcessId": "8421",
+  "ParentProcessId": "8400"
+}
+```
+
+### Sigma alert on an auditd-style record
+
+Most `rule_*` fields are left out here and in the next example.
+
+```json
+{
+  "timestamp": "2026-12-27T18:45:25.502694805Z",
+  "level": "medium",
+  "message": "Sigma match",
+  "alert_type": "sigma",
+  "alert_id": "9bcca999-f571-4954-94d6-25873355e660",
+  "agent_run_id": "R-s5ec9a3g81da",
+  "agent_hostname": "web01",
+  "agent_version": "0.4.0",
+  "rule_id": "f7158a64-6204-4d6d-868a-6e6378b467e0",
+  "rule_title": "Suspicious C2 Activities",
+  "rule_level": "medium",
+  "sigma_match_selections": ["selection"],
+  "sigma_match_fields": ["key"],
+  "sigma_match_strings": ["selection: 'susp_activity' in key"],
+  "sigma_match_details": {"key": ["susp_activity"]},
+  "type": "SYSCALL",
+  "SYSCALL": "execve",
+  "syscall": "221",
+  "arch": "c00000b7",
+  "success": "yes",
+  "key": "susp_activity",
+  "audit_rule": "-w /usr/bin/curl -p x -k susp_activity",
+  "exe": "/usr/bin/curl",
+  "comm": "curl",
+  "CommandLine": "curl -s -m 1 -b [REDACTED] http://127.0.0.1:1/",
+  "ParentImage": "/usr/bin/bash",
+  "ParentCommandLine": "bash -c curl -s -m 1 -b [REDACTED] http://127.0.0.1:1/; true",
+  "pid": "3177",
+  "ppid": "3176",
+  "auid": "4294967295",
+  "uid": "0",
+  "gid": "0",
+  "euid": "0",
+  "egid": "0"
+}
+```
+
+### Sigma alert on a syslog line
+
+```json
+{
+  "timestamp": "2026-12-27T18:45:25.547882221Z",
+  "level": "medium",
+  "message": "Sigma match",
+  "alert_type": "sigma",
+  "alert_id": "8a197457-8492-47fe-9128-7d4ff5516c17",
+  "agent_run_id": "R-s5ec9a3g81da",
+  "agent_hostname": "web01",
+  "agent_version": "0.4.0",
+  "rule_id": "e76b413a-83d0-4b94-8e4c-85db4a5b8bdc",
+  "rule_title": "Suspicious OpenSSH Daemon Error",
+  "rule_level": "medium",
+  "sigma_match_selections": ["keywords"],
+  "event_message": "error: Corrupted MAC on input. [preauth]",
+  "raw": "Dec 27 18:45:25 web01 sshd[812]: error: Corrupted MAC on input. [preauth]",
+  "program": "sshd",
+  "pid": "812",
+  "hostname": "web01",
+  "facility": "",
+  "severity": "",
+  "log_source": "file:/var/log/auth.log"
+}
+```
+
+### IOC alert
+
+```json
+{
+  "timestamp": "2026-12-27T18:45:25.523419013Z",
+  "level": "high",
+  "message": "IOC match",
+  "alert_type": "ioc",
+  "alert_id": "f70a8b74-4e2d-4cf5-a77e-a350e02d2612",
+  "agent_run_id": "R-s5ec9a3g81da",
+  "agent_hostname": "web01",
+  "agent_version": "0.4.0",
+  "ioc_type": "c2",
+  "ioc_field": "DestinationIp",
+  "ioc_value": "203.0.113.7",
+  "ioc_indicator": "203.0.113.7",
+  "ioc_score": 75,
+  "ioc_level": "high",
+  "ioc_source": "c2-iocs.txt",
+  "event_provider": "LinuxEBPF",
+  "event_id": 3,
+  "event_source": "LinuxEBPF:NetConnect",
+  "event_process": 3179,
+  "event_time": "2026-12-27T18:45:25.523419013Z",
+  "Image": "/usr/bin/bash",
+  "User": "root",
+  "ProcessId": "3179",
+  "Protocol": "tcp",
+  "Initiated": "true",
+  "SourceIp": "192.0.2.10",
+  "SourcePort": "0",
+  "DestinationIp": "203.0.113.7",
+  "DestinationPort": "4444",
+  "DestinationHostname": ""
+}
+```
+
+### Tamper alert
+
+```json
+{
+  "timestamp": "2026-12-27T18:45:28.529002875Z",
+  "level": "critical",
+  "message": "Aurora tamper alert: bash (pid 3134) attempted to send SIGINT to Aurora",
+  "alert_type": "tamper",
+  "alert_id": "df584e41-fccc-422d-b6f1-9863077501d7",
+  "agent_run_id": "R-s5ec9a3g81da",
+  "agent_hostname": "web01",
+  "agent_version": "0.4.0",
+  "tamper_kind": "signal",
+  "tamper_severity": "critical",
+  "signal": "SIGINT",
+  "actor_pid": "3134",
+  "actor_uid": "0",
+  "actor_comm": "bash",
+  "actor_exe": "/usr/bin/bash",
+  "actor_cmdline": "bash ./stop.sh",
+  "aurora_pid": "3144",
+  "blocked": "false"
+}
+```
+
+## General rules
+
+- **One line per alert.** JSON output has one object per line (NDJSON), in UTF-8. The order of the fields has no meaning.
+- **Flat.** Only `sigma_match_details` is nested.
+- **Types.** Event fields are strings, including numbers and `"true"`/`"false"`. The exceptions are `ioc_score`, `ioc_line`, and the `event_id` and `event_process` that Aurora adds to IOC alerts, which are numbers, and the lists named below.
+- **Missing or empty.** A field that doesn't apply is left out. An empty string means that Aurora couldn't determine the value.
+- **Name collisions.** An event field gets the prefix `event_` if an alert field already has its name. The text of a syslog line is therefore in `event_message`, because `message` belongs to the alert.
+- **Secrets** in command lines (passwords, tokens, cookies) are replaced with `[REDACTED]`.
+- **Escaping.** `&`, `<` and `>` appear as `\u0026`, `\u003c` and `\u003e` in JSON. Parse the line before you search in a value.
+- **New fields** can appear in any version, so ignore fields you don't know. Removed or renamed fields are listed in the [release notes](releases/). There is no separate format version; use `agent_version`.
+
+## Common fields
+
+Every alert has these fields:
+
+| Field | Type | Content |
+|---|---|---|
+| `timestamp` | string | When the event happened, in RFC 3339 with up to nanoseconds. It has the host's UTC offset, for example `2026-12-27T19:45:45.670363716+01:00`. |
+| `level` | string | `informational`, `low`, `medium`, `high` or `critical` |
+| `message` | string | `Sigma match`, `IOC match`, or `Aurora tamper alert: ` and a description |
+| `alert_type` | string | `sigma`, `ioc` or `tamper` |
+| `alert_id` | string | UUID of this alert. It is the same in every output, so copies of one alert can be matched up. |
+| `agent_run_id` | string | `R-` and 12 characters, new on every start of Aurora |
+| `agent_hostname` | string | The host's name |
+| `agent_version` | string | Aurora's version |
+
+## Sigma alerts
+
+`level` is the rule's level. A rule without a valid level gives `medium`.
+
+| Field | Type | Content |
+|---|---|---|
+| `rule_id`, `rule_title` | string | The rule that matched. Always present. |
+| `rule_level`, `rule_status`, `rule_author`, `rule_description`, `rule_date`, `rule_modified` | string | From the rule. Left out if the rule doesn't have them. |
+| `rule_tags`, `rule_references`, `rule_falsepositives` | list of strings | From the rule. Left out if the rule doesn't have them. |
+| `rule_path` | string | The rule's file |
+| `sigma_match_selections` | list of strings | The rule's detection items that matched, for example `selection_img` |
+| `sigma_match_fields` | list of strings | The event fields that matched |
+| `sigma_match_strings` | list of strings | One entry per matched pattern: `<detection item>: '<pattern>' in <field>` |
+| `sigma_match_details` | object | The matched patterns by field |
+| `sigma_tags` | list of strings | Same as `rule_tags` |
+
+A keyword list has no field. If only keywords matched, `sigma_match_selections` is the only `sigma_match_*` field.
+
+The other fields are the event's, see the next section.
+
+## Event fields
+
+Sigma and IOC alerts carry all fields of the event that matched. The names follow what the Sigma rules for that event use.
+
+| Event | Recognizable by | Fields |
+|---|---|---|
+| Process start | `ParentProcessId` | `Image`, `CommandLine`, `CurrentDirectory`, `ParentImage`, `ParentCommandLine`, `User`, `LogonId` (login uid), `ProcessId`, `ParentProcessId`, `CommandLineTruncated` (only if the command line was cut) |
+| File creation | `TargetFilename` | `TargetFilename`, `Image`, `User`, `ProcessId`, `FileFlags` (the open's `O_*` flags as a decimal number) |
+| Network connection | `DestinationIp` | `SourceIp`, `SourcePort`, `DestinationIp`, `DestinationPort`, `DestinationHostname`, `Protocol` (`tcp`), `Initiated` (`true` for outbound), `Image`, `User`, `ProcessId` |
+| BPF program loading | `BpfCommand` | `BpfCommand`, `BpfProgramType`, `BpfProgramId`, `BpfProgramName`, `Image`, `User`, `ProcessId` |
+| auditd-style record | `type` | See below |
+| Syslog line | `log_source` | `event_message` (the text), `raw` (the whole line), `program`, `pid`, `hostname`, `facility`, `severity`, `log_source` |
+
+`SourcePort` is `0` for an outbound connection whose port the kernel hasn't chosen yet.
+
+### auditd-style records
+
+The fields are named as in auditd's own log. `type` is the record type.
+
+| Record | Fields |
+|---|---|
+| All | `type`, `arch`, `syscall` (number), `SYSCALL` (name), `success`, `pid`, `ppid`, `auid`, `uid`, `gid`, `euid`, `egid`, `comm`, `exe`, and `key` if a watch or rule set one |
+| `SYSCALL` | `a0` to `a3` (hexadecimal) for some system calls; `daddr`, `dport`, `saddr` for `connect` |
+| `EXECVE` | `argc`, `a0`, `a1`, ... (the arguments), `proctitle` (the whole command line) |
+| `PATH` | `item`, `name`, `nametype` (`NORMAL`, `CREATE` or `DELETE`), `resolved_name` (the path the process used, if it differs from the watched `name`) |
+| `SERVICE_STOP` | `unit`, `res` |
+| `ADD_USER` | `acct`, `res` |
+
+Alerts on these records also have `CommandLine`, `ParentImage`, `ParentCommandLine` and `audit_rule`, which rules can't match on. See [Detection](detection.md#alerts-on-auditd-style-records).
+
+Records read from a real auditd log (`--audit-mode auditd`) have the fields of that log instead, without the added ones.
+
+## IOC alerts
+
+| Field | Type | Content |
+|---|---|---|
+| `ioc_type` | string | `filename` or `c2` |
+| `ioc_field`, `ioc_value` | string | The event field that matched, and its value |
+| `ioc_score` | number | The IOC's score |
+| `ioc_level` | string | Same as `level`. How the score maps to it: [Detection](detection.md#ioc-matching). |
+| `ioc_source` | string | Name of the IOC file |
+| `ioc_regex`, `ioc_line` | string, number | Filename IOCs: the pattern and its line in the file |
+| `ioc_false_positive_regex` | string | Filename IOCs: the entry's exclusion, if it has one |
+| `ioc_indicator` | string | C2 IOCs: the IP address or domain |
+| `event_provider`, `event_source` | string | Where the event comes from, for example `LinuxEBPF` and `LinuxEBPF:NetConnect` |
+| `event_id` | number | `1` process start, `3` network connection, `11` file creation, `100` BPF program loading |
+| `event_process` | number | The process's pid |
+| `event_time` | string | Same time as `timestamp`, in UTC |
+
+The [event's own fields](#event-fields) follow.
+
+## Tamper alerts
+
+`tamper_kind` is the kind of alert. `tamper_severity` is the same as `level`. What Aurora detects is described in [Anti-tamper](anti-tamper.md). All other fields are strings and depend on the kind:
+
+| `tamper_kind` | Fields |
+|---|---|
+| `signal` | Actor fields, `signal` |
+| `ptrace`, `process-memory-read`, `process-memory-write`, `fd-theft` | Actor fields |
+| `scheduling` | Actor fields, `changed` |
+| `control-file-write` | Actor fields, `path` |
+| `bpf-management` | Actor fields, `bpf_cmd`, `bpf_object_id` |
+| `bpf-program-load`, `bpf-program-attach` | Actor fields, `bpf_cmd`, `bpf_prog_type` (load only) |
+| `foreign-bpf-tracing`, `foreign-bpf-dangerous` | `bpf_prog_id`, `bpf_prog_name`, `bpf_prog_type`, `bpf_prog_tag`, `bpf_loaded_by_uid`, `bpf_loaded_at` (UTC), `bpf_dangerous_helpers` (dangerous only) |
+| `event-loss` | `events_lost`, `events_lost_total` |
+| `blind-source` | `event_source`, `consecutive_failures` |
+| `pipeline-lag` | `event_sources` |
+| `canary-inconclusive` | `event_sources`, `reason`, `consecutive_rounds` |
+| `previous-self-restart` | `previous_pid`, `reason` |
+| `unclean-previous-exit` | `previous_pid`. If the sender of the fatal signal is known: `signal`, `killed_at` (UTC), `actor_pid`, `actor_uid`, `actor_comm` |
+
+The actor fields describe the process that did it:
+
+| Field | Content |
+|---|---|
+| `actor_pid`, `actor_uid`, `actor_comm` | Its pid, user ID and process name |
+| `actor_exe`, `actor_cmdline` | Its executable and command line. Missing or empty if the process had already exited. |
+| `aurora_pid` | Aurora's pid |
+| `blocked` | `true` if `enforce` mode denied the attempt |
+
+Aurora limits how often tamper alerts are raised. Two fields say what an alert stands for:
+
+| Field | Content |
+|---|---|
+| `repeated_events_folded` | Number of repeated events that were left out before this alert |
+| `alerts_dropped_by_rate_limit` | Number of alerts that the rate limit dropped before this one |
+
+## Outputs
+
+| Output | Format |
+|---|---|
+| Standard output | Text, or JSON with `--json` |
+| Log file (`--logfile`) | Syslog, or JSON with `--json`. `--logfile-format` overrides it. |
+| TCP and UDP (`--tcp-target`, `--udp-target`) | Same, with `--tcp-format` and `--udp-format`. Over TCP every alert ends with a line break, over UDP each alert is one datagram, and an alert too large for one is dropped. |
+
+These outputs contain alerts only. [Status messages](#status-messages) go to standard error.
+
+## Text and syslog format
+
+Both formats have the same fields as JSON, but are made for reading. Use JSON if a program processes the alerts.
+
+Text:
+
+```text
+2026-12-27T18:45:25Z LOW Sigma match FileFlags="133441" Image="/usr/bin/touch" ... rule_title="New Cron File Created" sigma_match_selections=[selection_cron_dirs]
+```
+
+Syslog (RFC 5424 header, facility 0, application name `aurora`):
+
+```text
+<5>1 2026-12-27T18:45:25Z web01 aurora - - - Sigma match FileFlags="133441" Image="/usr/bin/touch" ... rule_title="New Cron File Created" sigma_match_selections=[selection_cron_dirs]
+```
+
+- The timestamp has whole seconds.
+- Fields are `name=value` pairs, sorted by name. Strings are quoted and escaped, except the `level` in syslog output.
+- Lists are written as `[a b]`, without quotes or escaping, so their entries can't always be told apart.
+
+The level is the word after the timestamp in text output. In syslog output it sets the severity:
+
+| Level | Syslog severity | `<PRI>` |
+|---|---|---|
+| critical | 2 (crit) | `<2>` |
+| high | 3 (err) | `<3>` |
+| medium | 4 (warning) | `<4>` |
+| low | 5 (notice) | `<5>` |
+| informational | 6 (info) | `<6>` |
+
+## Status messages
+
+Aurora's own messages (start, configuration, statistics, warnings) go to standard error, as text or, with `--json`, as JSON:
+
+```text
+{"level":"info","message":"Aurora Linux detection agent stopped","timestamp":"2026-12-27T18:45:32.104187312Z"}
+```
+
+They have `timestamp`, `level` (`debug`, `info`, `warning`, `error` or `fatal`), `message` and further fields that are not specified here. They never have `alert_type`, which tells them apart from alerts where both end up in one place, such as the systemd journal. The `Configuration` message at startup has the `agent_run_id` of the alerts that follow.
+
+## Validating against the schema
+
+[alert-schema.json](alert-schema.json) is a JSON Schema (draft 2020-12) for one alert. Aurora's tests check its Sigma, IOC and tamper alerts against it. To check a log file with Python's `jsonschema` package:
+
+```python
+import json, jsonschema
+
+schema = json.load(open("alert-schema.json"))
+validator = jsonschema.Draft202012Validator(schema)
+for line in open("aurora.log"):
+    validator.validate(json.loads(line))
+```
