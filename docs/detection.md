@@ -220,7 +220,11 @@ If you already run auditd, Aurora can read its log instead of building records i
 sudo ./aurora --rules /path/to/sigma/rules/linux --audit-mode auditd --audit-log /var/log/audit/audit.log
 ```
 
-`--audit-mode both` uses both sources, `--audit-mode off` neither. auditd needs the audit rules that each Sigma rule documents. Aurora follows the log across rotation and keeps multi-line records together, so a record is reported about a second after its last line. Alerts on these records don't have the [added fields](#alerts-on-auditd-style-records): the log doesn't say when a process started, so Aurora can't tell a reused pid.
+`--audit-mode both` uses both sources, `--audit-mode off` neither. auditd needs the audit rules that each Sigma rule documents. Aurora follows the log across rotation and keeps multi-line records together, so a record is reported about a second after its last line.
+
+auditd writes several records for one event, and only the `SYSCALL` record names the process. Aurora therefore adds that record's fields to the others, so a rule can match on `name` and `exe` together. The exception is `key`, which stays on the `SYSCALL` record as in the log: otherwise a rule on the key would match once per record.
+
+Alerts on these records don't have the [added fields](#alerts-on-auditd-style-records): the log doesn't say when a process started, so Aurora can't tell a reused pid.
 
 ## Kernel support
 

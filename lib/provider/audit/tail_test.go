@@ -352,14 +352,14 @@ func TestReadFileReadsFinalLineWithoutNewline(t *testing.T) {
 
 func TestReadFileHandlesNodePrefixedLog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.log")
-	writeLog(t, path, `node=host1 type=SYSCALL msg=audit(1.0:1): key="k"`+"\n"+`node=host1 type=EXECVE msg=audit(1.0:1): a0="ls"`+"\n")
+	writeLog(t, path, `node=host1 type=SYSCALL msg=audit(1.0:1): exe="/bin/ls"`+"\n"+`node=host1 type=EXECVE msg=audit(1.0:1): a0="ls"`+"\n")
 
 	got := readAll(t, path)
 	if len(got) != 2 {
 		t.Fatalf("got %d events, want 2", len(got))
 	}
-	if v := got[1].Value("key").String; v != "k" {
-		t.Errorf("EXECVE key (from SYSCALL) = %q, want k", v)
+	if v := got[1].Value("exe").String; v != "/bin/ls" {
+		t.Errorf("EXECVE exe (from SYSCALL) = %q, want /bin/ls", v)
 	}
 }
 
@@ -403,8 +403,8 @@ func TestFollowKeepsRecordTogetherAcrossEOF(t *testing.T) {
 	appendLog(t, path, `type=EXECVE msg=audit(5.0:1): a0="x"`+"\n")
 
 	got.waitFor(t, "EXECVE event", func() bool { return got.count("EXECVE") == 1 })
-	if v := got.ofType("EXECVE")[0].Value("key").String; v != "k" {
-		t.Errorf("EXECVE key (from SYSCALL) = %q, want k", v)
+	if v := got.ofType("EXECVE")[0].Value("exe").String; v != "/bin/x" {
+		t.Errorf("EXECVE exe (from SYSCALL) = %q, want /bin/x", v)
 	}
 }
 

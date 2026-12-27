@@ -9,9 +9,8 @@ import (
 
 // mapRecordToEvents converts a grouped audit record into one or more events.
 // Each audit record type (SYSCALL, EXECVE, PATH, PROCTITLE, etc.) in the group
-// produces one event. SYSCALL fields are merged into every event as context,
-// since sigma rules commonly reference fields like "key" or "exe" alongside
-// other record types.
+// produces one event. SYSCALL fields except "key" are merged into every event
+// as context, since the other records don't name the process.
 func mapRecordToEvents(record *auditRecord) []*auditEvent {
 	// Find SYSCALL line (if any) — its fields are merged into all events.
 	var syscallFields map[string]string
@@ -60,7 +59,10 @@ func mapRecordToEvents(record *auditRecord) []*auditEvent {
 // buildRawFieldsMap creates a DataFieldsMap with raw audit fields.
 // The "type" field is set to the record type (SYSCALL, EXECVE, PATH, etc.).
 // If syscallFields is provided, those fields are merged in (without overwriting
-// fields already present on this line).
+// fields already present on this line). "key" stays on the SYSCALL record, where
+// auditd writes it: on every record, a rule that matches on the key alone
+// (lnx_auditd_susp_c2_commands) matched one program start six times, and the
+// repeats used up the rule's throttle, so the next starts raised no alert.
 func buildRawFieldsMap(line *auditLine, syscallFields map[string]string) enrichment.DataFieldsMap {
 	// Estimate capacity: line fields + syscall fields + type field
 	capacity := len(line.Fields) + 1
@@ -75,7 +77,9 @@ func buildRawFieldsMap(line *auditLine, syscallFields map[string]string) enrichm
 	// Add all fields from the SYSCALL record as context (won't overwrite)
 	if syscallFields != nil && line.RecordType != "SYSCALL" {
 		for k, v := range syscallFields {
-			fields.AddField(k, v)
+			if k != "key" {
+				fields.AddField(k, v)
+			}
 		}
 	}
 
