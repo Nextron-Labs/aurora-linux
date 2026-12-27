@@ -27,7 +27,6 @@
     "rule_references": {"$ref": "#/$defs/strings"},
     "rule_falsepositives": {"$ref": "#/$defs/strings"},
 
-    "sigma_tags": {"$ref": "#/$defs/strings"},
     "sigma_match_selections": {"$ref": "#/$defs/strings", "description": "The rule's detection items that matched."},
     "sigma_match_fields": {"$ref": "#/$defs/strings"},
     "sigma_match_strings": {"$ref": "#/$defs/strings", "description": "\"<detection item>: '<pattern>' in <field>\" for each pattern that matched."},
@@ -49,7 +48,8 @@
     "ioc_level": {"enum": ["informational", "low", "medium", "high", "critical"]},
     "ioc_line": {"type": "integer"},
     "ioc_source": {"type": "string"},
-    "event_id": {"type": ["integer", "string"]},
+    "event_id": {"type": "integer", "description": "The kind of event, see \"Event fields\" in log-format.md."},
+    "event_source": {"type": "string", "description": "Where the event comes from, for example LinuxEBPF:ProcessExec."},
     "event_process": {"type": ["integer", "string"]},
 
     "tamper_kind": {"type": "string"},
@@ -59,11 +59,11 @@
   "oneOf": [
     {
       "properties": {"alert_type": {"const": "sigma"}, "message": {"const": "Sigma match"}},
-      "required": ["rule_id", "rule_title"]
+      "required": ["rule_id", "rule_title", "event_id", "event_source"]
     },
     {
       "properties": {"alert_type": {"const": "ioc"}, "message": {"const": "IOC match"}},
-      "required": ["ioc_type", "ioc_field", "ioc_value", "ioc_score", "ioc_level", "ioc_source"]
+      "required": ["ioc_type", "ioc_field", "ioc_value", "ioc_score", "ioc_level", "ioc_source", "event_id", "event_source"]
     },
     {
       "properties": {"alert_type": {"const": "tamper"}, "message": {"pattern": "^Aurora tamper alert: "}},

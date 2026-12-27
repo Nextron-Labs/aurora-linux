@@ -40,7 +40,7 @@ func TestSyslogFormatterFacilityRangeValidation(t *testing.T) {
 		{name: "valid_local0", facility: 16, wantPri: "<134>"},             // 16*8+6=134
 		{name: "negative_defaults_to_user", facility: -1, wantPri: "<14>"}, // defaults to 1
 		{name: "too_high_defaults_to_user", facility: 24, wantPri: "<14>"}, // defaults to 1
-		{name: "zero_kern", facility: 0, wantPri: "<6>"},                   // 0*8+6=6
+		{name: "unset_defaults_to_user", facility: 0, wantPri: "<14>"},     // 0 is the kernel's
 		{name: "max_valid", facility: 23, wantPri: "<190>"},                // 23*8+6=190
 	}
 

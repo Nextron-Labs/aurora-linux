@@ -358,11 +358,10 @@ func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 		logging.LevelKey:     level,
 		"rule_id":            result.ID,
 		"rule_title":         result.Title,
+		"event_id":           event.ID().EventID,
+		"event_source":       event.Source(),
 	}
 
-	if len(result.Tags) > 0 {
-		fields["sigma_tags"] = result.Tags
-	}
 	s.addRuleMetadataFields(fields, lookupKey)
 	s.addMatchEvidenceFields(fields, lookupKey, event)
 

@@ -2,7 +2,7 @@
 
 This is the specification of Aurora's alerts: the fields of every alert type, their meaning and how each output writes them. The JSON layout is also available as a JSON Schema: [alert-schema.json](alert-schema.json).
 
-It applies to v0.4.0 and later. Earlier versions had `sigma_rule` and `sigma_title` instead of `rule_id` and `rule_title`, and lacked `alert_id`, the `agent_*` fields and `sigma_match_selections`.
+It applies to versions after v0.4.0. v0.4.0 has `sigma_tags`, a copy of `rule_tags`, lacks `event_id` and `event_source` in Sigma alerts, and sends syslog alerts with facility 0 (kernel). Versions before v0.4.0 have `sigma_rule` and `sigma_title` instead of `rule_id` and `rule_title`, and lack `alert_id`, the `agent_*` fields and `sigma_match_selections`.
 
 - [Examples](#examples)
 - [General rules](#general-rules)
@@ -31,7 +31,7 @@ The examples are wrapped for reading. Aurora writes each alert on one line.
   "alert_id": "04e81d8d-51dc-4369-a3ee-1ddcfeec2dfe",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.4.0",
+  "agent_version": "0.5.0",
   "rule_id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "rule_title": "Decode Base64 Encoded Text",
   "rule_level": "low",
@@ -44,7 +44,6 @@ The examples are wrapped for reading. Aurora writes each alert on one line.
   "rule_falsepositives": ["Legitimate activities"],
   "rule_references": ["https://github.com/redcanaryco/atomic-red-team/blob/f339e7da7d05f6057fdfcdd3742bfcf365fee2a9/atomics/T1027/T1027.md"],
   "rule_path": "/opt/aurora-linux/sigma-rules/rules/linux/process_creation/proc_creation_lnx_base64_decode.yml",
-  "sigma_tags": ["attack.stealth", "attack.t1027"],
   "sigma_match_selections": ["selection"],
   "sigma_match_fields": ["CommandLine", "Image"],
   "sigma_match_strings": ["selection: '-d' in CommandLine", "selection: '/base64' in Image"],
@@ -52,6 +51,8 @@ The examples are wrapped for reading. Aurora writes each alert on one line.
     "CommandLine": ["-d"],
     "Image": ["/base64"]
   },
+  "event_id": 1,
+  "event_source": "LinuxEBPF:ProcessExec",
   "Image": "/usr/bin/base64",
   "CommandLine": "base64 -d /tmp/encoded_payload.b64",
   "CurrentDirectory": "/root",
@@ -77,7 +78,7 @@ Most `rule_*` fields are left out here and in the next example.
   "alert_id": "9bcca999-f571-4954-94d6-25873355e660",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.4.0",
+  "agent_version": "0.5.0",
   "rule_id": "f7158a64-6204-4d6d-868a-6e6378b467e0",
   "rule_title": "Suspicious C2 Activities",
   "rule_level": "medium",
@@ -85,6 +86,8 @@ Most `rule_*` fields are left out here and in the next example.
   "sigma_match_fields": ["key"],
   "sigma_match_strings": ["selection: 'susp_activity' in key"],
   "sigma_match_details": {"key": ["susp_activity"]},
+  "event_id": 200,
+  "event_source": "LinuxEBPF:Audit",
   "type": "SYSCALL",
   "SYSCALL": "execve",
   "syscall": "221",
@@ -118,11 +121,13 @@ Most `rule_*` fields are left out here and in the next example.
   "alert_id": "8a197457-8492-47fe-9128-7d4ff5516c17",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.4.0",
+  "agent_version": "0.5.0",
   "rule_id": "e76b413a-83d0-4b94-8e4c-85db4a5b8bdc",
   "rule_title": "Suspicious OpenSSH Daemon Error",
   "rule_level": "medium",
   "sigma_match_selections": ["keywords"],
+  "event_id": 300,
+  "event_source": "LinuxSyslog:Syslog",
   "event_message": "error: Corrupted MAC on input. [preauth]",
   "raw": "Dec 27 18:45:25 web01 sshd[812]: error: Corrupted MAC on input. [preauth]",
   "program": "sshd",
@@ -145,7 +150,7 @@ Most `rule_*` fields are left out here and in the next example.
   "alert_id": "f70a8b74-4e2d-4cf5-a77e-a350e02d2612",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.4.0",
+  "agent_version": "0.5.0",
   "ioc_type": "c2",
   "ioc_field": "DestinationIp",
   "ioc_value": "203.0.113.7",
@@ -182,7 +187,7 @@ Most `rule_*` fields are left out here and in the next example.
   "alert_id": "df584e41-fccc-422d-b6f1-9863077501d7",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.4.0",
+  "agent_version": "0.5.0",
   "tamper_kind": "signal",
   "tamper_severity": "critical",
   "signal": "SIGINT",
@@ -200,7 +205,7 @@ Most `rule_*` fields are left out here and in the next example.
 
 - **One line per alert.** JSON output has one object per line (NDJSON), in UTF-8. The order of the fields has no meaning.
 - **Flat.** Only `sigma_match_details` is nested.
-- **Types.** Event fields are strings, including numbers and `"true"`/`"false"`. The exceptions are `ioc_score`, `ioc_line`, and the `event_id` and `event_process` that Aurora adds to IOC alerts, which are numbers, and the lists named below.
+- **Types.** Event fields are strings, including numbers and `"true"`/`"false"`. The exceptions are `event_id`, `event_process`, `ioc_score` and `ioc_line`, which are numbers, and the lists named below.
 - **Missing or empty.** A field that doesn't apply is left out. An empty string means that Aurora couldn't determine the value.
 - **Name collisions.** An event field gets the prefix `event_` if an alert field already has its name. The text of a syslog line is therefore in `event_message`, because `message` belongs to the alert.
 - **Secrets** in command lines (passwords, tokens, cookies) are replaced with `[REDACTED]`.
@@ -236,24 +241,31 @@ Every alert has these fields:
 | `sigma_match_fields` | list of strings | The event fields that matched |
 | `sigma_match_strings` | list of strings | One entry per matched pattern: `<detection item>: '<pattern>' in <field>` |
 | `sigma_match_details` | object | The matched patterns by field |
-| `sigma_tags` | list of strings | Same as `rule_tags` |
 
 A keyword list has no field. If only keywords matched, `sigma_match_selections` is the only `sigma_match_*` field.
 
-The other fields are the event's, see the next section.
+The other fields describe the event, see the next section.
 
 ## Event fields
 
-Sigma and IOC alerts carry all fields of the event that matched. The names follow what the Sigma rules for that event use.
+Every Sigma and IOC alert has these two fields, which say what kind of event matched:
 
-| Event | Recognizable by | Fields |
+| Field | Type | Content |
 |---|---|---|
-| Process start | `ParentProcessId` | `Image`, `CommandLine`, `CurrentDirectory`, `ParentImage`, `ParentCommandLine`, `User`, `LogonId` (login uid), `ProcessId`, `ParentProcessId`, `CommandLineTruncated` (only if the command line was cut) |
-| File creation | `TargetFilename` | `TargetFilename`, `Image`, `User`, `ProcessId`, `FileFlags` (the open's `O_*` flags as a decimal number) |
-| Network connection | `DestinationIp` | `SourceIp`, `SourcePort`, `DestinationIp`, `DestinationPort`, `DestinationHostname`, `Protocol` (`tcp`), `Initiated` (`true` for outbound), `Image`, `User`, `ProcessId` |
-| BPF program loading | `BpfCommand` | `BpfCommand`, `BpfProgramType`, `BpfProgramId`, `BpfProgramName`, `Image`, `User`, `ProcessId` |
-| auditd-style record | `type` | See below |
-| Syslog line | `log_source` | `event_message` (the text), `raw` (the whole line), `program`, `pid`, `hostname`, `facility`, `severity`, `log_source` |
+| `event_id` | number | The kind of event, see the next table |
+| `event_source` | string | Where the event comes from |
+
+The alert also carries all fields of the event itself. The names follow what the Sigma rules for that event use.
+
+| Event | `event_id` | `event_source` | Fields |
+|---|---|---|---|
+| Process start | 1 | `LinuxEBPF:ProcessExec` | `Image`, `CommandLine`, `CurrentDirectory`, `ParentImage`, `ParentCommandLine`, `User`, `LogonId` (login uid), `ProcessId`, `ParentProcessId`, `CommandLineTruncated` (only if the command line was cut) |
+| File creation | 11 | `LinuxEBPF:FileCreate` | `TargetFilename`, `Image`, `User`, `ProcessId`, `FileFlags` (the open's `O_*` flags as a decimal number) |
+| Network connection | 3 | `LinuxEBPF:NetConnect` | `SourceIp`, `SourcePort`, `DestinationIp`, `DestinationPort`, `DestinationHostname`, `Protocol` (`tcp`), `Initiated` (`true` for outbound), `Image`, `User`, `ProcessId` |
+| BPF program loading | 100 | `LinuxEBPF:BpfEvent` | `BpfCommand`, `BpfProgramType`, `BpfProgramId`, `BpfProgramName`, `Image`, `User`, `ProcessId` |
+| auditd-style record | 200 | `LinuxEBPF:Audit` | See below |
+| Record from a real auditd log | 0 | `LinuxAudit:Auditd` | The fields of that log |
+| Syslog line | 300 | `LinuxSyslog:Syslog` | `event_message` (the text), `raw` (the whole line), `program`, `pid`, `hostname`, `facility`, `severity`, `log_source` |
 
 `SourcePort` is `0` for an outbound connection whose port the kernel hasn't chosen yet.
 
@@ -272,7 +284,7 @@ The fields are named as in auditd's own log. `type` is the record type.
 
 Alerts on these records also have `CommandLine`, `ParentImage`, `ParentCommandLine` and `audit_rule`, which rules can't match on. See [Detection](detection.md#alerts-on-auditd-style-records).
 
-Records read from a real auditd log (`--audit-mode auditd`) have the fields of that log instead, without the added ones.
+Records read from a real auditd log (`--audit-mode auditd`) don't have these added fields.
 
 ## IOC alerts
 
@@ -286,12 +298,11 @@ Records read from a real auditd log (`--audit-mode auditd`) have the fields of t
 | `ioc_regex`, `ioc_line` | string, number | Filename IOCs: the pattern and its line in the file |
 | `ioc_false_positive_regex` | string | Filename IOCs: the entry's exclusion, if it has one |
 | `ioc_indicator` | string | C2 IOCs: the IP address or domain |
-| `event_provider`, `event_source` | string | Where the event comes from, for example `LinuxEBPF` and `LinuxEBPF:NetConnect` |
-| `event_id` | number | `1` process start, `3` network connection, `11` file creation, `100` BPF program loading |
+| `event_provider` | string | The first part of `event_source`, for example `LinuxEBPF` |
 | `event_process` | number | The process's pid |
 | `event_time` | string | Same time as `timestamp`, in UTC |
 
-The [event's own fields](#event-fields) follow.
+`event_id`, `event_source` and the event's own fields are described in [Event fields](#event-fields).
 
 ## Tamper alerts
 
@@ -349,10 +360,10 @@ Text:
 2026-12-27T18:45:25Z LOW Sigma match FileFlags="133441" Image="/usr/bin/touch" ... rule_title="New Cron File Created" sigma_match_selections=[selection_cron_dirs]
 ```
 
-Syslog (RFC 5424 header, facility 0, application name `aurora`):
+Syslog (RFC 5424 header, facility `user`, application name `aurora`):
 
 ```text
-<5>1 2026-12-27T18:45:25Z web01 aurora - - - Sigma match FileFlags="133441" Image="/usr/bin/touch" ... rule_title="New Cron File Created" sigma_match_selections=[selection_cron_dirs]
+<13>1 2026-12-27T18:45:25Z web01 aurora - - - Sigma match FileFlags="133441" Image="/usr/bin/touch" ... rule_title="New Cron File Created" sigma_match_selections=[selection_cron_dirs]
 ```
 
 - The timestamp has whole seconds.
@@ -363,11 +374,11 @@ The level is the word after the timestamp in text output. In syslog output it se
 
 | Level | Syslog severity | `<PRI>` |
 |---|---|---|
-| critical | 2 (crit) | `<2>` |
-| high | 3 (err) | `<3>` |
-| medium | 4 (warning) | `<4>` |
-| low | 5 (notice) | `<5>` |
-| informational | 6 (info) | `<6>` |
+| critical | 2 (crit) | `<10>` |
+| high | 3 (err) | `<11>` |
+| medium | 4 (warning) | `<12>` |
+| low | 5 (notice) | `<13>` |
+| informational | 6 (info) | `<14>` |
 
 ## Status messages
 
