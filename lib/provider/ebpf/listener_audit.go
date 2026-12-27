@@ -53,27 +53,36 @@ var hookCoverage = map[string][]string{
 func forceLegacyHooks() bool { return os.Getenv("AURORA_BPF_LEGACY") == "1" }
 
 // kernelFuncLookup reads the running kernel's BTF and returns a function that
-// reports whether the kernel has a function of that name. A variable so tests
-// can replace it.
+// reports whether fentry can attach to the function of that name (see
+// funcLookupIn). A variable so tests can replace it.
 var kernelFuncLookup = func() (func(name string) bool, error) {
 	spec, err := btf.LoadKernelSpec()
 	if err != nil {
 		return nil, err
 	}
+	return funcLookupIn(spec), nil
+}
+
+// funcLookupIn reports whether spec has exactly one function of a name.
+func funcLookupIn(spec *btf.Spec) func(name string) bool {
 	return func(name string) bool {
 		var fn *btf.Func
 		err := spec.TypeByName(name, &fn)
-		// Only a definite "not found" counts as missing.
-		return !errors.Is(err, btf.ErrNotFound)
-	}, nil
+		// "Not found" is missing. A name that matches several functions (a
+		// static function defined in more than one file, such as
+		// __ia32_sys_delete_module on some kernels) cannot be resolved by
+		// fentry either: loading it fails the whole object.
+		return !errors.Is(err, btf.ErrNotFound) && !errors.Is(err, btf.ErrMultipleMatches)
+	}
 }
 
 // pruneMissingAttachTargets removes fentry/fexit programs whose target
 // function does not exist in this kernel: the security_path_* hooks on kernels
 // built without CONFIG_SECURITY_PATH (e.g. the Docker Desktop / LinuxKit
 // kernel), or the __ia32_* / compat syscall entry points without 32-bit
-// support. The kernel rejects loading such a program, and that fails the whole
-// collection, so a single missing target would otherwise cost every hook in
+// support. It also removes those whose target name is ambiguous (see
+// funcLookupIn). Such a program cannot be loaded, and that fails the whole
+// collection, so a single unusable target would otherwise cost every hook in
 // the object. A pruned program is never attached, so the tracepoints it would
 // have covered stay active (see hookCoverage).
 func pruneMissingAttachTargets(spec *ebpf.CollectionSpec, object string) {
@@ -96,7 +105,7 @@ func pruneMissingAttachTargets(spec *ebpf.CollectionSpec, object string) {
 	for _, name := range candidates {
 		if target := spec.Programs[name].AttachTo; !exists(target) {
 			log.WithFields(log.Fields{"object": object, "program": name, "hook": target}).
-				Debug("Hook target not in this kernel; skipping program and keeping tracepoint fallback")
+				Debug("Hook target missing or ambiguous in this kernel; skipping program and keeping tracepoint fallback")
 			delete(spec.Programs, name)
 		}
 	}

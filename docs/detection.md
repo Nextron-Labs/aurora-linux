@@ -154,7 +154,7 @@ A record shows only part of what happened: the key of an exec watch is on the `S
 - No `TTY` / `USER_TTY` records (`pam_tty_audit` keylogging).
 - `SERVICE_STOP` and `ADD_USER` come from the command line, not from systemd or shadow-utils.
 - There is no `exit` value. `success=yes` means the kernel's permission checks passed.
-- `sysinfo`, `personality`, `memfd_create` and `delete_module` have no security hook. Aurora reads them at the syscall entry points, including 32-bit callers.
+- `sysinfo`, `personality`, `memfd_create` and `delete_module` have no security hook. Aurora reads them at the syscall entry points, including 32-bit callers. If the kernel has more than one function with an entry point's name, Aurora can't hook that one and misses its 32-bit callers. On Debian 12's 6.1 kernel this affects `memfd_create`.
 - On Docker hosts, "Special File Creation via Mknod Syscall" fires for every FIFO that `dockerd` creates, as it would with auditd.
 - In other containers, only writes to exactly-named watched files are seen: no reads, no wildcard paths.
 - Some upstream rules are noisy on any host. "Use Of Hidden Paths Or Files" matches every watched hidden file, such as `~/.bashrc`.
