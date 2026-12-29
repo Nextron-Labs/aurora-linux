@@ -169,7 +169,7 @@ A record shows only part of what happened: the key of an exec watch is on the `S
 | IOC file | Format | Checked against |
 |---|---|---|
 | Filename IOCs | `REGEX;SCORE[;FALSE_POSITIVE_REGEX]` | Image, ParentImage, TargetFilename, CommandLine, ParentCommandLine |
-| C2 IOCs | One IP or domain per line | DestinationIp, DestinationHostname; SourceIp of inbound connections |
+| C2 IOCs | One IP or domain per line | The remote end only: DestinationIp and DestinationHostname of outbound connections, SourceIp of inbound connections. Domains therefore match only outbound connections. |
 
 Domain entries match through DestinationHostname, which needs [DNS correlation](#dns-correlation).
 

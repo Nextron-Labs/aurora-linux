@@ -19,8 +19,10 @@ import (
 var (
 	filenameIOCMatchFields = []string{"Image", "ParentImage", "TargetFilename", "CommandLine", "ParentCommandLine"}
 	c2IOCMatchFields       = []string{"DestinationIp", "DestinationHostname"}
-	// Inbound connections (Initiated false) have the remote peer in SourceIp.
-	c2IOCInboundMatchFields = []string{"SourceIp", "DestinationIp", "DestinationHostname"}
+	// Inbound connections (Initiated false) have the remote end in SourceIp.
+	// The destination is this host: a list that contains one of its own
+	// addresses must not turn every client into a C2 match.
+	c2IOCInboundMatchFields = []string{"SourceIp"}
 )
 
 // Config holds IOC consumer configuration.

@@ -179,7 +179,7 @@ func TestC2IOCMatchesNetworkFieldsOnly(t *testing.T) {
 // Sysmon does; outbound ones carry the local address there.
 func TestC2IOCMatchesSourceIpOfInboundConnections(t *testing.T) {
 	c2IOCPath := filepath.Join(t.TempDir(), "c2-iocs.txt")
-	if err := os.WriteFile(c2IOCPath, []byte("203.0.113.5\n"), 0600); err != nil {
+	if err := os.WriteFile(c2IOCPath, []byte("203.0.113.5\nhost.example\n"), 0600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
 	matchLogger, out := testLogger()
@@ -206,6 +206,13 @@ func TestC2IOCMatchesSourceIpOfInboundConnections(t *testing.T) {
 	}
 	// Outbound: SourceIp is the local end and is not checked.
 	if err := consumer.HandleEvent(netEvent("true", "203.0.113.5", "192.168.1.1")); err != nil {
+		t.Fatal(err)
+	}
+	// Inbound: the destination is the local end and is not checked either,
+	// neither its address nor its name.
+	local := netEvent("false", "192.168.1.7", "203.0.113.5")
+	local.fields.AddField("DestinationHostname", "host.example")
+	if err := consumer.HandleEvent(local); err != nil {
 		t.Fatal(err)
 	}
 
