@@ -468,7 +468,7 @@ Every package has tests. Notable ones:
 | `lib/distributor/integration_test.go` | Replay → distributor → Sigma and IOC consumers end to end, parent enrichment, no false positives on clean events, panic recovery |
 | `lib/provider/ebpf/audit_rules_test.go` | Synthetic activity through the real SigmaHQ `linux/auditd` rules; every loadable rule must fire (see below) |
 | `lib/provider/ebpf/audit_hooks_test.go`, `listener_audit_test.go` | Security-hook record decoding, watch expansion, mountinfo parsing, per-hook fallback selection |
-| `lib/provider/ebpf/tamper_test.go`, `canary_backlog_test.go` | Tamper alert classification and dedup, BPF helper inventory, canary and pipeline-lag logic, unclean-exit detection |
+| `lib/provider/ebpf/tamper_test.go`, `tamper_prog_test.go`, `canary_backlog_test.go` | Tamper alert classification and dedup, programs that need no alert, BPF helper inventory, canary and pipeline-lag logic, unclean-exit detection |
 | `lib/provider/ebpf/listener_file_test.go`, `listener_file_linux_test.go` | File event decoding against the compiled objects' BTF, path selection, loader/program names |
 | `lib/provider/ebpf/fieldmap_test.go`, `event_test.go`, `procfs_test.go`, `usercache_test.go` | Field mapping, /proc helpers, user cache |
 | `lib/consumer/sigma/*_test.go` | Rule loading and exclusion, case-insensitive matching, match evidence, throttling, redaction; `prefilter_test.go`: same results with and without the literal prefilter on generated and SigmaHQ rules; `longfield_bench_test.go`: per-event cost with long command lines |
@@ -504,7 +504,9 @@ Every package has tests. Notable ones:
   as root.
 - `TestLiveTamper` loads the real BPF programs:
   `AURORA_LIVE_TAMPER_TEST=1 go test ./lib/provider/ebpf -run TestLiveTamper -v`
-  as root (see "Anti-tamper" in section 9).
+  as root (see "Anti-tamper" in section 9). `TestLiveTamperBPFActors` checks
+  which `bpf(2)` calls by other processes, privileged or not, raise an alert,
+  on the hooks and on the tracepoint fallback; it needs no BPF-LSM.
 
 There is no automated test that loads the eBPF programs and checks real kernel
 events end to end; that is done by hand on test hosts (see section 10).
@@ -679,6 +681,14 @@ misattributed.
   `bpf`, `bpf_map`, `bpf_prog`, `file_open` for control files). Fatal signals
   are also written to the pinned `aurora_last_fatal` map so the next instance
   can name the killer. `tamper_monitor.c` (tracepoints) is the fallback.
+  `security_bpf` and the syscall tracepoints run *before* the kernel's
+  permission checks: report nothing from them without a check of the caller's
+  capabilities (`aurora_cred.h`), or any local user can flood the alerts.
+  Program loads are reported from `security_bpf_prog`, which runs once the
+  verifier has accepted the program. `bpf_link_settle` and `bpf_link_new_fd`
+  are no use as hooks: the compiler inlines them into their callers.
+- `tamper_prog.go`: decides from the instructions whether a loaded program can
+  do nothing (libbpf's feature probes) and needs no alert.
 - `tamper_lsm.c`: BPF-LSM deny hooks, loaded only in `enforce` mode and only
   if BPF-LSM is active; trusted actors are Aurora, pid 1 and the target's
   real parent. Object protection is scoped to Aurora's own program/map/link
