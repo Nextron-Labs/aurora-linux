@@ -2,6 +2,7 @@ package ebpf
 
 import (
 	"encoding/binary"
+	"os"
 	"testing"
 	"time"
 
@@ -35,6 +36,34 @@ func TestProgramOf(t *testing.T) {
 	} {
 		if image, exec, _ := l.programOf(c.pid, goneParent, c.startNs, c.execID); image != c.image || exec != c.exec {
 			t.Errorf("%s: programOf() = %q, %d, want %q, %d", c.what, image, exec, c.image, c.exec)
+		}
+	}
+}
+
+// The program of a process Aurora did not see exec is read from /proc once per
+// exec: such a process can be a busy service.
+func TestProgramOfReadsProcOncePerExec(t *testing.T) {
+	l := testListener(t)
+	l.procExes.put(goneChild, procIdentity{startNs: 200, execID: 6, exe: "/usr/sbin/mysqld"})
+	for _, c := range []struct {
+		what            string
+		startNs, execID uint64
+		image           string
+	}{
+		{"same program", 200, 6, "/usr/sbin/mysqld"},
+		{"another exec", 200, 7, ""},
+		{"reused pid", 900, 6, ""},
+	} {
+		if image, _, _ := l.programOf(goneChild, 1, c.startNs, c.execID); image != c.image {
+			t.Errorf("%s: %q, want %q", c.what, image, c.image)
+		}
+	}
+	if ticks, ok := readStartTicks(uint32(os.Getpid())); ok { // Linux
+		startNs := ticks * clockTickNs
+		pid := uint32(os.Getpid())
+		image, _, _ := l.programOf(pid, 1, startNs, 6)
+		if image == "" || l.procExes.program(pid, startNs, 6) != image {
+			t.Errorf("programOf() = %q, cached %q", image, l.procExes.program(pid, startNs, 6))
 		}
 	}
 }
