@@ -6,9 +6,10 @@
 // rt_(tg)sigqueueinfo, SIGIO delivery, compat syscalls, thread-id targets,
 // ptrace/process_vm_*/pidfd_getfd//proc/PID/mem, fd acquisition for Aurora's
 // own BPF objects, and writes to Aurora's cgroup / procfs control files.
-// They fire after the kernel's own permission checks, so unprivileged users
-// cannot generate alert noise. Detection only (always returns 0); see
-// tamper_lsm.c for enforcement.
+// Unprivileged users can neither cause alerts nor crowd out real ones: the
+// hooks fire after the kernel's own permission checks. The exception is
+// security_bpf(), which runs before them; see tamper_bpf.
+// Detection only (always returns 0); see tamper_lsm.c for enforcement.
 //
 // Kinds MUST match tk* in tamper.go.
 
@@ -19,11 +20,13 @@
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
 #include "aurora_path.h"
+#include "aurora_cred.h"
 
 #define TASK_COMM_LEN 16
 #define PTRACE_MODE_ATTACH 0x02
 #define FMODE_WRITE 0x2
 #define TAMPER_PATH 256
+#define PROG_INSNS 28
 
 enum tamper_kind {
 	TK_SIGNAL = 1,
@@ -31,12 +34,23 @@ enum tamper_kind {
 	TK_VM_WRITE,      // tracepoint fallback only
 	TK_VM_READ,       // tracepoint fallback only
 	TK_BPF_MGMT,      // fd acquisition / detach / update of Aurora's objects
-	TK_BPF_LOAD,      // tracing-class program load
+	TK_BPF_LOAD,      // tracing-class program loaded
 	TK_PIDFD_GETFD,   // tracepoint fallback only
 	TK_BPF_ATTACH,    // tracing attach of an existing program
 	TK_SIGIO,         // signal through F_SETOWN/F_SETSIG
 	TK_SCHED,         // nice / scheduler / ioprio change
 	TK_CONTROL_WRITE, // write to Aurora's cgroup or /proc control files
+};
+
+// A loaded program (TK_BPF_LOAD). MUST match decodeProgDesc in tamper_prog.go.
+struct prog_desc {
+	__u32 type;
+	__u32 id;
+	__u32 insn_cnt;
+	__u32 map_cnt;
+	char  name[16];
+	// The verified program, if it has at most PROG_INSNS instructions.
+	__u64 insns[PROG_INSNS];
 };
 
 struct tamper_event {
@@ -48,8 +62,12 @@ struct tamper_event {
 	__u32 arg;
 	__u32 arg2;
 	char  comm[TASK_COMM_LEN];
-	char  path[TAMPER_PATH];
+	union {
+		char  path[TAMPER_PATH]; // TK_CONTROL_WRITE
+		struct prog_desc prog;   // TK_BPF_LOAD
+	};
 };
+_Static_assert(sizeof(struct prog_desc) == TAMPER_PATH, "prog_desc must fill path");
 
 // Survives Aurora's death (pinned): the last fatal signal sent to it.
 struct last_fatal {
@@ -121,6 +139,16 @@ struct {
 	__type(value, struct last_fatal);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 } aurora_last_fatal SEC(".maps");
+
+// Threads whose current bpf(2) call hands out an existing program, not a new
+// one (tamper_bpf_prog). An evicted entry costs a false load event, never a
+// missed one.
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, __u64);
+	__type(value, __u8);
+} prog_handouts SEC(".maps");
 
 static __always_inline int is_protected(__u32 pid)
 {
@@ -278,39 +306,66 @@ static __always_inline int tracing_attach(__u32 a)
 	return 0;
 }
 
+// Reports a program that was loaded.
+static __always_inline int emit_load(struct bpf_prog *prog)
+{
+	struct tamper_event *e = reserve(TK_BPF_LOAD, 0, BPF_PROG_LOAD, 0);
+	if (!e)
+		return 0;
+	struct prog_desc *d = &e->prog;
+	__builtin_memset(d, 0, sizeof(*d));
+	d->type = BPF_CORE_READ(prog, type);
+	d->id = BPF_CORE_READ(prog, aux, id);
+	d->insn_cnt = BPF_CORE_READ(prog, len);
+	d->map_cnt = BPF_CORE_READ(prog, aux, used_map_cnt);
+	BPF_CORE_READ_STR_INTO(&d->name, prog, aux, name);
+	__u32 n = d->insn_cnt;
+	if (n <= PROG_INSNS)
+		bpf_probe_read_kernel(d->insns, n * sizeof(__u64),
+				      __builtin_preserve_access_index(&prog->insnsi));
+	bpf_ringbuf_submit(e, 0);
+	return 0;
+}
+
+// Runs before the kernel's permission checks, so anything reported from here
+// needs a check of its own. Loads are not: see tamper_bpf_prog.
 SEC("fentry/security_bpf")
 int BPF_PROG(tamper_bpf, int cmd, union bpf_attr *attr, unsigned int size)
 {
-	if (is_protected(cur_tgid()))
-		return 0;
+	__u64 thread = bpf_get_current_pid_tgid();
+	__u8 one = 1;
 
 	switch (cmd) {
-	case BPF_PROG_LOAD: {
-		__u32 t = BPF_CORE_READ(attr, prog_type);
-		if (tracing_type(t))
-			return emit(TK_BPF_LOAD, 0, cmd, t);
+	case BPF_OBJ_GET:
+	case BPF_PROG_GET_FD_BY_ID:
+		bpf_map_update_elem(&prog_handouts, &thread, &one, BPF_ANY);
 		return 0;
-	}
+	case BPF_PROG_LOAD:
+		bpf_map_delete_elem(&prog_handouts, &thread);
+		return 0;
 	case BPF_LINK_CREATE: {
 		__u32 a = BPF_CORE_READ(attr, link_create.attach_type);
-		if (tracing_attach(a))
-			return emit(TK_BPF_ATTACH, 0, cmd, a);
-		return 0;
+		if (is_protected(cur_tgid()) || !tracing_attach(a) || !(ac_host_caps() & AC_BPF_CAPS))
+			return 0;
+		return emit(TK_BPF_ATTACH, 0, cmd, a);
 	}
 	case BPF_RAW_TRACEPOINT_OPEN:
+		if (is_protected(cur_tgid()) || !(ac_host_caps() & AC_BPF_CAPS))
+			return 0;
 		return emit(TK_BPF_ATTACH, 0, cmd, 0);
 	case BPF_LINK_GET_FD_BY_ID: {
 		__u32 id = BPF_CORE_READ(attr, link_id);
-		if (bpf_map_lookup_elem(&aurora_link_ids, &id))
-			return emit(TK_BPF_MGMT, 0, cmd, id);
-		return 0;
+		if (is_protected(cur_tgid()) || !bpf_map_lookup_elem(&aurora_link_ids, &id) ||
+		    !(ac_host_caps() & AC_CAP_SYS_ADMIN))
+			return 0;
+		return emit(TK_BPF_MGMT, 0, cmd, id);
 	}
 	}
 	return 0;
 }
 
-// Called whenever an fd to an existing map/program is handed out
-// (GET_FD_BY_ID, OBJ_GET of a pin): flags any access to Aurora's objects.
+// Called when an fd to an existing map is handed out (GET_FD_BY_ID, OBJ_GET
+// of a pin): flags any access to Aurora's objects.
 SEC("fentry/security_bpf_map")
 int BPF_PROG(tamper_bpf_map, struct bpf_map *map)
 {
@@ -322,15 +377,20 @@ int BPF_PROG(tamper_bpf_map, struct bpf_map *map)
 	return emit(TK_BPF_MGMT, 0, BPF_MAP_GET_FD_BY_ID, id);
 }
 
+// Called when the caller gets an fd to a program: an existing one, as for maps,
+// or the one it has just loaded, after the verifier accepted it.
 SEC("fentry/security_bpf_prog")
 int BPF_PROG(tamper_bpf_prog, struct bpf_prog *prog)
 {
 	if (is_protected(cur_tgid()))
 		return 0;
 	__u32 id = BPF_CORE_READ(prog, aux, id);
-	if (!bpf_map_lookup_elem(&aurora_prog_ids, &id))
+	if (bpf_map_lookup_elem(&aurora_prog_ids, &id))
+		return emit(TK_BPF_MGMT, 0, BPF_PROG_GET_FD_BY_ID, id);
+	__u64 thread = bpf_get_current_pid_tgid();
+	if (bpf_map_lookup_elem(&prog_handouts, &thread) || !tracing_type(BPF_CORE_READ(prog, type)))
 		return 0;
-	return emit(TK_BPF_MGMT, 0, BPF_PROG_GET_FD_BY_ID, id);
+	return emit_load(prog);
 }
 
 // Writes to Aurora's cgroup control files (cgroup.kill, cgroup.freeze,

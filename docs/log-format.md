@@ -315,7 +315,8 @@ Records read from a real auditd log (`--audit-mode auditd`) don't have these add
 | `scheduling` | Actor fields, `changed` |
 | `control-file-write` | Actor fields, `path` |
 | `bpf-management` | Actor fields, `bpf_cmd`, `bpf_object_id` |
-| `bpf-program-load`, `bpf-program-attach` | Actor fields, `bpf_cmd`, `bpf_prog_type` (load only) |
+| `bpf-program-load` | Actor fields, `bpf_cmd`, `bpf_prog_type`, `bpf_prog_id`, `bpf_prog_name`. Without the last two if the load was blocked or Aurora uses the [tracepoint fallback](detection.md#kernel-support). |
+| `bpf-program-attach` | Actor fields, `bpf_cmd` |
 | `foreign-bpf-tracing`, `foreign-bpf-dangerous` | `bpf_prog_id`, `bpf_prog_name`, `bpf_prog_type`, `bpf_prog_tag`, `bpf_loaded_by_uid`, `bpf_loaded_at` (UTC), `bpf_dangerous_helpers` (dangerous only) |
 | `event-loss` | `events_lost`, `events_lost_total` |
 | `blind-source` | `event_source`, `consecutive_failures` |
@@ -338,7 +339,7 @@ Aurora limits how often tamper alerts are raised. Two fields say what an alert s
 | Field | Content |
 |---|---|
 | `repeated_events_folded` | Number of repeated events that were left out before this alert |
-| `alerts_dropped_by_rate_limit` | Number of alerts that the rate limit dropped before this one |
+| `alerts_dropped_by_rate_limit` | Number of alerts that the rate limit dropped before this one. Critical alerts are never dropped. |
 
 ## Outputs
 
