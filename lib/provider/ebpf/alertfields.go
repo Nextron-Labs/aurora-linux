@@ -90,24 +90,23 @@ func (r *processRef) resolve() (cmdline, parentImage, parentCmdline string) {
 		return "", "", ""
 	}
 	info, sameProgram := r.cached()
-	if info == nil {
+	if info != nil {
+		parentImage, parentCmdline = info.ParentImage, info.ParentCommandLine
+	} else {
 		// Aurora did not see it exec: the process is older than Aurora or
 		// was forked without an exec.
 		parentImage, parentCmdline = r.l.parentOf(r.ppid, r.startNs)
-		cmdline = r.procCmdline()
-		if cmdline == "" {
-			if p := r.l.forkedFrom(r.ppid, r.startNs, r.execID); p != nil && p.Image == r.exe {
-				cmdline = p.CommandLine // a forked child keeps it
-			}
-		}
-		return cmdline, parentImage, parentCmdline
 	}
 	if sameProgram {
-		cmdline = info.CommandLine
-	} else {
-		cmdline = r.procCmdline()
+		return info.CommandLine, parentImage, parentCmdline
 	}
-	return cmdline, info.ParentImage, info.ParentCommandLine
+	if cmdline = r.procCmdline(); cmdline == "" {
+		// A forked child has its parent's command line until it execs.
+		if p := r.l.forkedFrom(r.ppid, r.startNs, r.execID); p != nil && p.Image == r.exe {
+			cmdline = p.CommandLine
+		}
+	}
+	return cmdline, parentImage, parentCmdline
 }
 
 const (

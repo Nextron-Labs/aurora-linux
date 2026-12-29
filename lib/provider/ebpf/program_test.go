@@ -121,6 +121,19 @@ func TestAlertWaitsForAnExecAfterTheEvent(t *testing.T) {
 	}
 }
 
+// "cat > file": the event was still the shell's, and cat's exec was handled
+// before the alert.
+func TestAlertOnAForkedChildThatHasSinceExecd(t *testing.T) {
+	l := testListener(t)
+	execAt(t, l, goneParent, 1, 100, 5, "/usr/bin/bash", "bash", "-c", "cat > file")
+	ref := l.processBehind(goneChild, goneParent, 200, 5, 210, time.Now())
+	execAt(t, l, goneChild, goneParent, 200, 6, "/usr/bin/cat", "cat")
+	cmdline, parent, _ := ref.resolve()
+	if ref.exe != "/usr/bin/bash" || cmdline != "bash -c cat > file" || parent != "/usr/bin/bash" {
+		t.Errorf("Image = %q, CommandLine = %q, ParentImage = %q", ref.exe, cmdline, parent)
+	}
+}
+
 // Alerts must not hold up the events when the exec reader stays behind.
 func TestAlertWaitsAreBounded(t *testing.T) {
 	l := testListener(t)
