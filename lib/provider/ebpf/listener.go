@@ -90,6 +90,7 @@ type Listener struct {
 
 	// Correlation and caches
 	idents     *identityCache
+	procExes   *identityCache // what programOf read from /proc: exes only
 	correlator *enrichment.Correlator
 	waitBudget *rate.Limiter // of alerts, see execWait
 	userCache  *UserCache
@@ -116,6 +117,7 @@ func NewListener(correlator *enrichment.Correlator) *Listener {
 	return &Listener{
 		correlator: correlator,
 		idents:     newIdentityCache(16384),
+		procExes:   newIdentityCache(4096),
 		waitBudget: newWaitBudget(),
 	}
 }

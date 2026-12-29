@@ -86,6 +86,9 @@ func (l *Listener) programOf(pid, ppid uint32, startNs, execID uint64) (image st
 	if info := cached(); info != nil && info.ExecID == execID {
 		return info.Image, info.ExecID, false
 	}
+	if image := l.procExes.program(pid, startNs, execID); image != "" {
+		return image, execID, false
+	}
 	if image, exec := l.kernelExe(pid, startNs); image != "" && exec >= execID {
 		return image, exec, true
 	}
@@ -101,6 +104,7 @@ func (l *Listener) programOf(pid, ppid uint32, startNs, execID uint64) (image st
 				// program before the kernel reports the exec.
 				return image, execID + 1, true
 			}
+			l.procExes.put(pid, procIdentity{startNs: startNs, execID: execID, exe: image})
 			return image, execID, false
 		}
 	}

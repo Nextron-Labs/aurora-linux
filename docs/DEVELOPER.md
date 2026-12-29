@@ -758,7 +758,8 @@ that program in this order:
    deletes an entry only after it has filled the correlator.
 3. the correlator again, for a later exec of the same process: in `cmd > file`
    the shell's child opens the file and then becomes `cmd`
-4. `/proc/PID/exe`, if the start time is right
+4. `/proc/PID/exe`, if the start time is right. The answer is cached per exec
+   (`procExes`): a busy service older than Aurora comes here with every event.
 5. the parent's program, if the process has its parent's exec ID: a fork keeps
    the ID and every exec raises it, so the child never exec'd
 
