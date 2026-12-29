@@ -177,6 +177,58 @@ func TestRedactionForms(t *testing.T) {
 	}
 }
 
+// In printf 'x\ncurl ...' the letter of the escape touches the word after it.
+// That must not keep a secret readable, nor change the text around it.
+func TestRedactionAfterWrittenOutEscapes(t *testing.T) {
+	for _, esc := range []string{`\n`, `\t`, `\r\n`, `\\n`, `\x0a`, `\012`, `\u000a`} {
+		for in, want := range map[string]string{
+			`curl -s -b sid=SECRET http://a.example`: `curl -s -b [REDACTED] http://a.example`,
+			`curl -u admin:SECRET http://a.example`:  `curl -u admin:[REDACTED] http://a.example`,
+			`mysql -u root -pSECRET db`:              `mysql -u root -p[REDACTED] db`,
+			`sshpass -p SECRET ssh host`:             `sshpass -p [REDACTED] ssh host`,
+			`redis-cli -h h -a SECRET ping`:          `redis-cli -h h -a [REDACTED] ping`,
+			`Authorization: Bearer SECRET x`:         `Authorization: Bearer [REDACTED] x`,
+			`--password SECRET x`:                    `--password [REDACTED] x`,
+			`-u admin:SECRET x`:                      `-u admin:[REDACTED] x`,
+			`password: SECRET x`:                     `password: [REDACTED] x`,
+			`pass=SECRET x`:                          `pass=[REDACTED] x`,
+			`DB_PASSWORD=SECRET x`:                   `DB_PASSWORD=[REDACTED] x`,
+			`https://admin:SECRET@a.example/ x`:      `https://admin:[REDACTED]@a.example/ x`,
+		} {
+			in, want = `printf 'x`+esc+in, `printf 'x`+esc+want
+			if got := sanitizeFieldForLogging("CommandLine", in); got != want {
+				t.Errorf("%s\n got %s\nwant %s", in, got, want)
+			}
+		}
+	}
+}
+
+// date -u is followed by a time format, which looks like user:password.
+func TestRedactionKeepsDateFormats(t *testing.T) {
+	for _, in := range []string{
+		`date -u +%Y-%m-%dT%H:%M:%SZ`,
+		`date -u "+%H:%M:%S"`,
+		`date -u +'%H:%M:%S'`,
+		`python3 -c "os.system(\"date -u \'+%H:%M\'\")"`,
+		`bash -c x=$(date -u +%H:%M:%SZ); curl -s http://a.example`,
+	} {
+		if got := sanitizeFieldForLogging("CommandLine", in); got != in {
+			t.Errorf("%s\n got %s", in, got)
+		}
+	}
+	// Anything else after -u can be a login: also numbers, and next to a date.
+	for in, want := range map[string]string{
+		`curl -u +491234:SECRET http://a.example`:             `curl -u +491234:[REDACTED] http://a.example`,
+		`curl -u 1000:SECRET http://a.example`:                `curl -u 1000:[REDACTED] http://a.example`,
+		`smbclient -U bob%SECRET //h/s`:                       `smbclient -U bob%[REDACTED] //h/s`,
+		`date -u +%H:%M; curl -u bob:SECRET http://a.example`: `date -u +%H:%M; curl -u bob:[REDACTED] http://a.example`,
+	} {
+		if got := sanitizeFieldForLogging("CommandLine", in); got != want {
+			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		}
+	}
+}
+
 // Redaction must not hide attacker payloads or mangle benign words.
 func TestRedactionKeepsPayloadsAndBenignWords(t *testing.T) {
 	keep := map[string]string{

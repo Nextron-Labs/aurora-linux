@@ -208,7 +208,7 @@ Most `rule_*` fields are left out here and in the next example.
 - **Types.** Event fields are strings, including numbers and `"true"`/`"false"`. The exceptions are `event_id`, `event_process`, `ioc_score` and `ioc_line`, which are numbers, and the lists named below.
 - **Missing or empty.** A field that doesn't apply is left out. An empty string means that Aurora couldn't determine the value.
 - **Name collisions.** An event field gets the prefix `event_` if an alert field already has its name. The text of a syslog line is therefore in `event_message`, because `message` belongs to the alert.
-- **Secrets** in command lines (passwords, tokens, cookies) are replaced with `[REDACTED]`.
+- **Secrets** in command lines (passwords, tokens, cookies) are replaced with `[REDACTED]`. Aurora recognizes them by their form. It can miss a secret in a form it doesn't know, and sometimes it replaces something harmless, for example the group in `docker run -u 1000:1000`.
 - **Escaping.** `&`, `<` and `>` appear as `\u0026`, `\u003c` and `\u003e` in JSON. Parse the line before you search in a value.
 - **New fields** can appear in any version, so ignore fields you don't know. Removed or renamed fields are listed in the [release notes](releases/). There is no separate format version; use `agent_version`.
 
