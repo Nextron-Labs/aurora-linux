@@ -24,6 +24,7 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
+#include "aurora_task.h"
 #include "file_event.h"
 
 #define AT_FDCWD  -100
@@ -131,6 +132,7 @@ static __always_inline int exit_open(long ret)
 	e->timestamp_ns = bpf_ktime_get_ns();
 	e->pid = id >> 32;
 	e->uid = (__u32)bpf_get_current_uid_gid();
+	set_process_identity(e);
 	e->dfd = a.dfd;
 	e->open_flags = a.flags;
 	e->flags = flags;

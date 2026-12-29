@@ -8,13 +8,12 @@ import (
 func fileEventRecord(name string, flags uint32, dfd int32) []byte {
 	b := make([]byte, fileEventSize)
 	binary.LittleEndian.PutUint64(b[0:], 42)
-	binary.LittleEndian.PutUint32(b[8:], 1234)
-	binary.LittleEndian.PutUint32(b[12:], 1000)
-	binary.LittleEndian.PutUint32(b[16:], uint32(dfd))
-	binary.LittleEndian.PutUint32(b[20:], 0o1101) // O_CREAT|O_TRUNC|O_WRONLY
-	binary.LittleEndian.PutUint32(b[24:], flags)
-	binary.LittleEndian.PutUint32(b[28:], uint32(len(name)+1))
-	copy(b[32:], name)
+	setIdentity(b, 1234, 1000, 1233, 777, 5)
+	binary.LittleEndian.PutUint32(b[36:], uint32(dfd))
+	binary.LittleEndian.PutUint32(b[40:], 0o1101) // O_CREAT|O_TRUNC|O_WRONLY
+	binary.LittleEndian.PutUint32(b[44:], flags)
+	binary.LittleEndian.PutUint32(b[48:], uint32(len(name)+1))
+	copy(b[52:], name)
 	return b
 }
 
@@ -23,7 +22,7 @@ func TestDecodeFileEvent(t *testing.T) {
 	if err := decodeFileEvent(fileEventRecord("/tmp/x", fileFlagKernelPath, -100), &e); err != nil {
 		t.Fatal(err)
 	}
-	if e.TimestampNs != 42 || e.Pid != 1234 || e.Uid != 1000 || e.Dfd != -100 || e.OpenFlags != 0o1101 ||
+	if e.TimestampNs != 42 || e.StartNs != 777 || e.ExecID != 5 || e.Pid != 1234 || e.Uid != 1000 || e.Ppid != 1233 || e.Dfd != -100 || e.OpenFlags != 0o1101 ||
 		e.Flags != fileFlagKernelPath || e.FilenameLen != 7 || boundedStr(e.Filename[:], e.FilenameLen) != "/tmp/x" {
 		t.Fatalf("decoded %+v", e)
 	}

@@ -152,7 +152,7 @@ func (c *Consumer) HandleEvent(event provider.Event) error {
 
 func (c *Consumer) emitFilenameMatch(event provider.Event, field string, entry *filenameIOCEntry) {
 	level := scoreToLevel(entry.score)
-	eventFields := redactedFields(event)
+	eventFields := sigma.AlertEventFields(event)
 
 	fields := log.Fields{
 		logging.AlertTypeKey: logging.AlertTypeIOC,
@@ -184,7 +184,7 @@ func (c *Consumer) emitFilenameMatch(event provider.Event, field string, entry *
 
 func (c *Consumer) emitC2Match(event provider.Event, field string, entry c2IOCEntry) {
 	level := scoreToLevel(entry.score)
-	eventFields := redactedFields(event)
+	eventFields := sigma.AlertEventFields(event)
 
 	fields := log.Fields{
 		logging.AlertTypeKey: logging.AlertTypeIOC,
@@ -208,14 +208,6 @@ func (c *Consumer) emitC2Match(event provider.Event, field string, entry c2IOCEn
 
 	entryLog := log.Entry{Logger: effectiveLogger(c.logger), Data: fields, Time: event.Time()}
 	entryLog.Log(level.LogLevel(), "IOC match")
-}
-
-// redactedFields returns the event's fields with secrets masked, as in Sigma
-// alerts.
-func redactedFields(event provider.Event) map[string]string {
-	raw := make(map[string]string, 24)
-	event.ForEach(func(key, value string) { raw[key] = value })
-	return sigma.RedactFields(raw)
 }
 
 func effectiveLogger(logger *log.Logger) *log.Logger {

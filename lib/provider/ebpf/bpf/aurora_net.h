@@ -21,8 +21,12 @@
 
 struct net_event {
 	__u64 timestamp_ns;
-	__u32 pid;       // tgid; 0 with NET_F_NO_PROCESS
-	__u32 uid;       // 0 with NET_F_NO_PROCESS
+	// The process; all 0 with NET_F_NO_PROCESS.
+	__u64 start_ns;  // start time (boot clock)
+	__u64 exec_id;   // self_exec_id: changes on every execve
+	__u32 pid;       // tgid
+	__u32 uid;
+	__u32 ppid;
 	__u16 lport;     // local port, host byte order
 	__u16 rport;     // remote port, host byte order
 	__u8  laddr[16]; // local address; IPv4 stored as v4-mapped-v6 (bytes 12-15)
@@ -30,22 +34,25 @@ struct net_event {
 	__u8  family;    // AF_INET or AF_INET6
 	__u8  initiated; // 1 = outbound (connect), 0 = inbound (accepted)
 	__u8  flags;     // NET_F_*
-	__u8  _pad;
+	__u8  _pad[5];
 };
 
 // The offsets decodeNetEvent reads and netRecord (net_test.go) writes. The
 // struct is not in the objects' BTF (only a ring buffer pointer uses it), so
 // they are pinned here instead of being read from it.
-_Static_assert(sizeof(struct net_event) == 56, "struct net_event layout changed: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, pid) == 8, "net_event.pid moved: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, uid) == 12, "net_event.uid moved: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, lport) == 16, "net_event.lport moved: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, rport) == 18, "net_event.rport moved: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, laddr) == 20, "net_event.laddr moved: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, raddr) == 36, "net_event.raddr moved: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, family) == 52, "net_event.family moved: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, initiated) == 53, "net_event.initiated moved: update decodeNetEvent");
-_Static_assert(__builtin_offsetof(struct net_event, flags) == 54, "net_event.flags moved: update decodeNetEvent");
+_Static_assert(sizeof(struct net_event) == 80, "struct net_event layout changed: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, start_ns) == 8, "net_event.start_ns moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, exec_id) == 16, "net_event.exec_id moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, pid) == 24, "net_event.pid moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, uid) == 28, "net_event.uid moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, ppid) == 32, "net_event.ppid moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, lport) == 36, "net_event.lport moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, rport) == 38, "net_event.rport moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, laddr) == 40, "net_event.laddr moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, raddr) == 56, "net_event.raddr moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, family) == 72, "net_event.family moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, initiated) == 73, "net_event.initiated moved: update decodeNetEvent");
+_Static_assert(__builtin_offsetof(struct net_event, flags) == 74, "net_event.flags moved: update decodeNetEvent");
 
 // Ring buffer for network events
 struct {
@@ -86,8 +93,13 @@ static __always_inline struct net_event *net_reserve(void)
 			__sync_fetch_and_add(count, 1);
 		return NULL;
 	}
+	evt->start_ns = 0;
+	evt->exec_id = 0;
+	evt->pid = 0;
+	evt->uid = 0;
+	evt->ppid = 0;
 	evt->flags = 0;
-	evt->_pad = 0;
+	__builtin_memset(evt->_pad, 0, sizeof(evt->_pad));
 	return evt;
 }
 

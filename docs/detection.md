@@ -26,11 +26,26 @@ Aurora produces Sysmon-style events, so the SigmaHQ Linux rules match without ch
 | Category | Fields |
 |---|---|
 | `process_creation` | Image, CommandLine, ParentImage, ParentCommandLine, User, LogonId, CurrentDirectory |
-| `file_event` | TargetFilename, Image |
+| `file_event` | TargetFilename, Image, User |
 | `network_connection` | Image, User, SourceIp, SourcePort, DestinationIp, DestinationPort, DestinationHostname, Initiated |
 | BPF event | Image, User, BpfCommand, BpfProgramType, BpfProgramId, BpfProgramName |
 
 All of them also carry `ProcessId`, except inbound connections Aurora cannot attribute to a process (see below). Every rule can select `EventID`.
+
+### The process behind an alert
+
+Only `process_creation` events have a command line and a parent for rules to match on. Alerts on all other eBPF events carry them too:
+
+| Field | Content |
+|---|---|
+| `CommandLine` | The process's command line |
+| `ParentImage`, `ParentCommandLine` | Its parent |
+| `audit_rule` | Only on auditd-style records: the watch or rule that set `key`, in `auditctl` syntax, for example `-w /usr/bin/ssh -p x -k susp_activity` |
+
+- They are added after a rule or IOC has matched, so they can't change what matches.
+- A field is left out when Aurora can't confirm that its value belongs to this process, for example after a pid was reused.
+- In `cmd > file`, the shell opens the file just before it becomes `cmd`. `Image` and `CommandLine` usually name `cmd`.
+- Watch paths in `audit_rule` may hold wildcards, which `auditctl` doesn't accept.
 
 ### Network connections
 
@@ -137,17 +152,7 @@ Writes to exactly-named watched files (such as `ld.so.preload`) are also matched
 
 ### Alerts on auditd-style records
 
-A record shows only part of what happened: the key of an exec watch is on the `SYSCALL` record, the arguments are on the `EXECVE` record. Alerts therefore also carry:
-
-| Field | Content |
-|---|---|
-| `CommandLine` | The process's command line |
-| `ParentImage`, `ParentCommandLine` | Its parent |
-| `audit_rule` | The watch or rule that set `key`, in `auditctl` syntax, for example `-w /usr/bin/ssh -p x -k susp_activity` |
-
-- They are added after a rule has matched, so they can't change which rules fire.
-- A field is left out when Aurora can't confirm that its value belongs to this process, for example after a pid was reused.
-- Watch paths in `audit_rule` may hold wildcards, which `auditctl` doesn't accept.
+A record shows only part of what happened: the key of an exec watch is on the `SYSCALL` record, the arguments are on the `EXECVE` record. Alerts therefore also carry the command line, the parent and the audit rule, see [The process behind an alert](#the-process-behind-an-alert).
 
 ### Differences from a real auditd
 
@@ -224,7 +229,7 @@ sudo ./aurora --rules /path/to/sigma/rules/linux --audit-mode auditd --audit-log
 
 auditd writes several records for one event, and only the `SYSCALL` record names the process. Aurora therefore adds that record's fields to the others, so a rule can match on `name` and `exe` together. The exception is `key`, which stays on the `SYSCALL` record as in the log: otherwise a rule on the key would match once per record.
 
-Alerts on these records don't have the [added fields](#alerts-on-auditd-style-records): the log doesn't say when a process started, so Aurora can't tell a reused pid.
+Alerts on these records don't have the [added fields](#the-process-behind-an-alert): the log doesn't say when a process started, so Aurora can't tell a reused pid.
 
 ## Kernel support
 

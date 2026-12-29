@@ -4,20 +4,30 @@ import (
 	"os"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 )
 
-// processRef identifies the process behind an auditd-shaped record, and the
-// program it ran at that time.
+// processRef identifies the process behind an event other than its exec, and
+// the program it ran at that time.
 type processRef struct {
 	l         *Listener
 	pid, ppid uint32
 	startNs   uint64
 	execID    uint64    // 0 = unknown (syscall tracepoints)
 	exe       string    // "" = unknown
-	ns        uint64    // when the record was made: kernel clock,
+	ns        uint64    // when the event was made: kernel clock,
 	ts        time.Time // and wall time
+	queued    bool      // the event of the exec execID had yet to be handled
+}
+
+// processBehind identifies the process of a file, network or BPF event.
+func (l *Listener) processBehind(pid, ppid uint32, startNs, execID, ns uint64, ts time.Time) *processRef {
+	r := &processRef{l: l, pid: pid, ppid: ppid, startNs: startNs, ns: ns, ts: ts}
+	r.exe, r.execID, r.queued = l.programOf(pid, ppid, startNs, execID)
+	return r
 }
 
 // withProcess lets alerts on the records of one event name the process's
@@ -34,13 +44,15 @@ func (l *Listener) withProcess(events []provider.Event, p *auditProc, startNs, e
 	}
 }
 
-// AlertFields returns what an auditd-shaped record leaves out (the
+// AlertFields returns what an event other than an exec leaves out (the
 // provider.AlertFielder interface): the process's command line and parent,
-// named as in process_creation events, and the audit rule behind the record's
-// key. They are not event fields because real auditd records don't have them
-// and the auditd rules' keyword lists search every field of a record.
+// named as in process_creation events, and the audit rule behind the key of an
+// auditd-shaped record. They are not event fields: looking them up for every
+// event would cost too much, real auditd records don't have them, the auditd
+// rules' keyword lists search every field of a record, and filename IOCs would
+// match a command line again with every file the process creates.
 func (e *ebpfEvent) AlertFields() map[string]string {
-	if e.id.EventID != EventIDAuditRecord {
+	if e.id.EventID == EventIDProcessCreation {
 		return nil
 	}
 	out := make(map[string]string, 4)
@@ -82,7 +94,13 @@ func (r *processRef) resolve() (cmdline, parentImage, parentCmdline string) {
 		// Aurora did not see it exec: the process is older than Aurora or
 		// was forked without an exec.
 		parentImage, parentCmdline = r.l.parentOf(r.ppid, r.startNs)
-		return r.procCmdline(), parentImage, parentCmdline
+		cmdline = r.procCmdline()
+		if cmdline == "" {
+			if p := r.l.forkedFrom(r.ppid, r.startNs, r.execID); p != nil && p.Image == r.exe {
+				cmdline = p.CommandLine // a forked child keeps it
+			}
+		}
+		return cmdline, parentImage, parentCmdline
 	}
 	if sameProgram {
 		cmdline = info.CommandLine
@@ -92,21 +110,38 @@ func (r *processRef) resolve() (cmdline, parentImage, parentCmdline string) {
 	return cmdline, info.ParentImage, info.ParentCommandLine
 }
 
-// execWait is the longest an alert waits for its process's exec event.
-const execWait = 50 * time.Millisecond
+const (
+	// execWait is the longest an alert waits for its process's exec event.
+	execWait = 50 * time.Millisecond
+	// All alerts together wait at most a tenth of the time, after a first
+	// half second. IOC alerts have no rate limit, and an alert that waits
+	// holds up the events behind it.
+	execWaitRate  = 100 * time.Millisecond
+	execWaitBurst = 500 * time.Millisecond
+)
+
+func newWaitBudget() *rate.Limiter {
+	return rate.NewLimiter(rate.Limit(execWaitRate.Microseconds()), int(execWaitBurst.Microseconds()))
+}
 
 // cached returns the cache entry of the process (nil if there is none) and
 // whether it is about the program that made the record, not one the process
 // exec'd before or since. What a process does right after its exec can be
 // handled before the exec event itself, which has its own reader; while that
-// reader is behind the record, wait for it. Alerts are rate-limited per rule,
-// so this can't hold up the events for long.
+// reader is behind the record, wait for it, within the budget.
 func (r *processRef) cached() (info *enrichment.ProcessInfo, sameProgram bool) {
 	if r.l.correlator == nil {
 		return nil, false
 	}
 	execs := r.l.progress(progExec)
-	deadline := time.Now().Add(execWait)
+	start := time.Now()
+	wait := execWait
+	if b := r.l.waitBudget; b != nil {
+		if b.Tokens() < float64(execWait.Microseconds()) {
+			wait = 0
+		}
+		defer func() { b.ReserveN(time.Now(), int(min(time.Since(start), execWait).Microseconds())) }()
+	}
 	for {
 		caughtUp := execs.avail.Load() == nil // no exec reader
 		if !caughtUp {
@@ -124,7 +159,10 @@ func (r *processRef) cached() (info *enrichment.ProcessInfo, sameProgram bool) {
 				sameProgram = info.ExecNs == r.ns || (caughtUp && info.ExecNs < r.ns)
 			}
 		}
-		if sameProgram || caughtUp || time.Now().After(deadline) {
+		// In "cmd > file" the exec comes after the event, so its own event can
+		// still be queued when the reader is past this one.
+		expected := r.queued && (info == nil || info.ExecID < r.execID)
+		if sameProgram || (caughtUp && !expected) || time.Since(start) >= wait {
 			return info, sameProgram
 		}
 		time.Sleep(time.Millisecond)

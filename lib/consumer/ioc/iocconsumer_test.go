@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/consumer/sigma"
 	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 	"github.com/Nextron-Labs/aurora-linux/lib/logging"
 	"github.com/Nextron-Labs/aurora-linux/lib/logging/alerttest"
@@ -342,7 +343,40 @@ func (e *testEvent) ForEach(fn func(key string, value string)) { e.fields.ForEac
 
 // redactedValue is the value an alert shows for an event field.
 func redactedValue(key, value string) string {
-	return redactedFields(&testEvent{fields: enrichment.DataFieldsMap{key: enrichment.NewStringValue(value)}})[key]
+	return sigma.AlertEventFields(&testEvent{fields: enrichment.DataFieldsMap{key: enrichment.NewStringValue(value)}})[key]
+}
+
+// fielderEvent has a field for alerts only (provider.AlertFielder).
+type fielderEvent struct{ *testEvent }
+
+func (e fielderEvent) AlertFields() map[string]string {
+	return map[string]string{"CommandLine": "/tmp/evil --password hunter2"}
+}
+
+func TestIOCAlertsShowFieldsForAlertsButDontMatchThem(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "filename-iocs.txt")
+	if err := os.WriteFile(path, []byte("/tmp/evil;80\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logger, out := testLogger()
+	c := New(Config{FilenameIOCPath: path, FilenameIOCRequired: true, Logger: logger})
+	if err := c.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/tmp/evil.txt", "/tmp/harmless"} {
+		if err := c.HandleEvent(fielderEvent{&testEvent{ts: time.Unix(1700000200, 0),
+			id:     provider.EventIdentifier{ProviderName: "LinuxEBPF", EventID: 11},
+			fields: enrichment.DataFieldsMap{"TargetFilename": enrichment.NewStringValue(target)}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := decodeJSONLines(t, out)
+	if len(lines) != 1 {
+		t.Fatalf("%d alerts, want 1", len(lines))
+	}
+	if got := lines[0]["CommandLine"]; got != "/tmp/evil --password [REDACTED]" {
+		t.Errorf("CommandLine = %v", got)
+	}
 }
 
 func TestIOCAlertsMatchTheSchema(t *testing.T) {

@@ -102,14 +102,16 @@ func decodeTamperEvent(b []byte, e *bpfTamperEvent) error {
 // filePathBytes is FILE_PATH of bpf/file_event.h.
 const filePathBytes = 512
 
-// struct file_event: ts, pid, uid, dfd, open_flags, flags, filename_len, filename[512]
+// All three start with ts, start_ns, exec_id, pid, uid, ppid.
 const (
-	fileEventSize = 8 + 6*4 + filePathBytes
-	// struct net_event (aurora_net.h): ts, pid, uid, lport, rport, laddr[16],
-	// raddr[16], family, initiated, flags, pad
-	netEventSize = 8 + 4 + 4 + 2 + 2 + 16 + 16 + 1 + 1 + 1 + 1
-	// struct bpf_event: ts, pid, uid, cmd, prog_type, ret(s64), prog_name[16]
-	bpfEventSize = 8 + 4*4 + 8 + 16
+	// struct file_event: dfd, open_flags, flags, filename_len, filename[512],
+	// 4 bytes of alignment
+	fileEventSize = 3*8 + 7*4 + filePathBytes + 4
+	// struct net_event (aurora_net.h): lport, rport, laddr[16], raddr[16],
+	// family, initiated, flags, pad[5]
+	netEventSize = 3*8 + 3*4 + 2 + 2 + 16 + 16 + 3 + 5
+	// struct bpf_event: cmd, prog_type, pad, ret(s64), prog_name[16]
+	bpfEventSize = 3*8 + 6*4 + 8 + 16
 )
 
 func decodeFileEvent(b []byte, e *bpfFileEvent) error {
@@ -117,13 +119,16 @@ func decodeFileEvent(b []byte, e *bpfFileEvent) error {
 		return fmt.Errorf("file event too short: %d < %d", len(b), fileEventSize)
 	}
 	e.TimestampNs = le.Uint64(b[0:])
-	e.Pid = le.Uint32(b[8:])
-	e.Uid = le.Uint32(b[12:])
-	e.Dfd = int32(le.Uint32(b[16:]))
-	e.OpenFlags = le.Uint32(b[20:])
-	e.Flags = le.Uint32(b[24:])
-	e.FilenameLen = le.Uint32(b[28:])
-	copy(e.Filename[:], b[32:32+filePathBytes])
+	e.StartNs = le.Uint64(b[8:])
+	e.ExecID = le.Uint64(b[16:])
+	e.Pid = le.Uint32(b[24:])
+	e.Uid = le.Uint32(b[28:])
+	e.Ppid = le.Uint32(b[32:])
+	e.Dfd = int32(le.Uint32(b[36:]))
+	e.OpenFlags = le.Uint32(b[40:])
+	e.Flags = le.Uint32(b[44:])
+	e.FilenameLen = le.Uint32(b[48:])
+	copy(e.Filename[:], b[52:52+filePathBytes])
 	return nil
 }
 
@@ -132,16 +137,19 @@ func decodeNetEvent(b []byte, e *bpfNetEvent) error {
 		return fmt.Errorf("net event too short: %d < %d", len(b), netEventSize)
 	}
 	e.TimestampNs = le.Uint64(b[0:])
-	e.Pid = le.Uint32(b[8:])
-	e.Uid = le.Uint32(b[12:])
-	e.LocalPort = le.Uint16(b[16:])
-	e.RemotePort = le.Uint16(b[18:])
-	copy(e.LocalAddr[:], b[20:36])
-	copy(e.RemoteAddr[:], b[36:52])
-	e.Family = b[52]
-	e.Initiated = b[53]
-	e.Flags = b[54]
-	e.Pad = b[55]
+	e.StartNs = le.Uint64(b[8:])
+	e.ExecID = le.Uint64(b[16:])
+	e.Pid = le.Uint32(b[24:])
+	e.Uid = le.Uint32(b[28:])
+	e.Ppid = le.Uint32(b[32:])
+	e.LocalPort = le.Uint16(b[36:])
+	e.RemotePort = le.Uint16(b[38:])
+	copy(e.LocalAddr[:], b[40:56])
+	copy(e.RemoteAddr[:], b[56:72])
+	e.Family = b[72]
+	e.Initiated = b[73]
+	e.Flags = b[74]
+	copy(e.Pad[:], b[75:80])
 	return nil
 }
 
@@ -150,11 +158,15 @@ func decodeBpfEvent(b []byte, e *bpfBpfEvent) error {
 		return fmt.Errorf("bpf event too short: %d < %d", len(b), bpfEventSize)
 	}
 	e.TimestampNs = le.Uint64(b[0:])
-	e.Pid = le.Uint32(b[8:])
-	e.Uid = le.Uint32(b[12:])
-	e.Cmd = le.Uint32(b[16:])
-	e.ProgType = le.Uint32(b[20:])
-	e.RetVal = int64(le.Uint64(b[24:]))
-	copy(e.ProgName[:], b[32:48])
+	e.StartNs = le.Uint64(b[8:])
+	e.ExecID = le.Uint64(b[16:])
+	e.Pid = le.Uint32(b[24:])
+	e.Uid = le.Uint32(b[28:])
+	e.Ppid = le.Uint32(b[32:])
+	e.Cmd = le.Uint32(b[36:])
+	e.ProgType = le.Uint32(b[40:])
+	e.Pad = le.Uint32(b[44:])
+	e.RetVal = int64(le.Uint64(b[48:]))
+	copy(e.ProgName[:], b[56:72])
 	return nil
 }

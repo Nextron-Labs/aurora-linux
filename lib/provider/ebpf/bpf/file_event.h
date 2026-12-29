@@ -44,8 +44,11 @@
 
 struct file_event {
 	__u64 timestamp_ns;
+	__u64 start_ns;  // process start time (boot clock)
+	__u64 exec_id;   // self_exec_id: changes on every execve
 	__u32 pid;
 	__u32 uid;
+	__u32 ppid;
 	__s32 dfd;          // tracepoints: directory fd of a relative filename
 	__u32 open_flags;   // O_* flags of the open
 	__u32 flags;        // FILE_F_*

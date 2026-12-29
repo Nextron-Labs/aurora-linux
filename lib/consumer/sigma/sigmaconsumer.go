@@ -365,17 +365,7 @@ func (s *SigmaConsumer) emitMatch(event provider.Event, result sigma.Result) {
 	s.addRuleMetadataFields(fields, lookupKey)
 	s.addMatchEvidenceFields(fields, lookupKey, event)
 
-	// Add all event data fields (secrets redacted)
-	raw := make(map[string]string, 24)
-	event.ForEach(func(key, value string) { raw[key] = value })
-	if af, ok := event.(provider.AlertFielder); ok {
-		for key, value := range af.AlertFields() {
-			if _, taken := raw[key]; !taken {
-				raw[key] = value
-			}
-		}
-	}
-	for key, value := range RedactFields(raw) {
+	for key, value := range AlertEventFields(event) {
 		logging.AddEventField(fields, key, value)
 	}
 
@@ -509,6 +499,22 @@ func redactArgv(f map[string]string) {
 		}
 		f[k] = redactSecrets(v)
 	}
+}
+
+// AlertEventFields returns the fields of an event as alerts show them: with
+// those the event has for alerts only (provider.AlertFielder), and secrets
+// masked.
+func AlertEventFields(event provider.Event) map[string]string {
+	raw := make(map[string]string, 24)
+	event.ForEach(func(key, value string) { raw[key] = value })
+	if af, ok := event.(provider.AlertFielder); ok {
+		for key, value := range af.AlertFields() {
+			if _, taken := raw[key]; !taken {
+				raw[key] = value
+			}
+		}
+	}
+	return RedactFields(raw)
 }
 
 // RedactFields returns a copy of an event's fields with secrets masked (the

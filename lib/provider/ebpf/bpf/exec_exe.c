@@ -11,10 +11,12 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
 #include "aurora_path.h"
+#include "aurora_task.h"
 
 #define EXE_PATH 512
 
 struct exe_info {
+	__u64 start_ns;
 	__u64 exec_id;
 	__u32 len;
 	__u32 pad;
@@ -47,13 +49,8 @@ int exec_exe_path(void *ctx)
 	if (!exe)
 		return 0;
 	struct task_struct *leader = BPF_CORE_READ(task, group_leader);
-	if (bpf_core_field_size(leader->self_exec_id) == 4) {
-		__u32 v = 0;
-		BPF_CORE_READ_INTO(&v, leader, self_exec_id);
-		info->exec_id = v;
-	} else {
-		BPF_CORE_READ_INTO(&info->exec_id, leader, self_exec_id);
-	}
+	info->start_ns = BPF_CORE_READ(leader, start_boottime);
+	info->exec_id = leader_exec_id(leader);
 	info->pad = 0;
 	__u32 complete = 0;
 	info->len = ap_resolve(BPF_CORE_READ(exe, f_path.mnt), BPF_CORE_READ(exe, f_path.dentry), NULL,

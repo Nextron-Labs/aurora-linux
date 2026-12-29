@@ -11,6 +11,8 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
+#include <bpf/bpf_core_read.h>
+#include "aurora_task.h"
 
 #define BPF_OBJ_NAME_LEN 16
 
@@ -27,12 +29,17 @@ struct bpf_call_args {
 	char  prog_name[BPF_OBJ_NAME_LEN];
 };
 
+// MUST match bpfBpfEvent (listener.go) and decodeBpfEvent (decode.go).
 struct bpf_event {
 	__u64 timestamp_ns;
+	__u64 start_ns;  // process start time (boot clock)
+	__u64 exec_id;   // self_exec_id: changes on every execve
 	__u32 pid;
 	__u32 uid;
+	__u32 ppid;
 	__u32 cmd;
 	__u32 prog_type;
+	__u32 _pad;
 	__s64 ret_val;        // fd on success, negative errno on failure
 	char  prog_name[BPF_OBJ_NAME_LEN];
 };
@@ -128,6 +135,8 @@ int trace_sys_exit_bpf(struct trace_event_raw_sys_exit *ctx) {
 
 	__u64 uid_gid = bpf_get_current_uid_gid();
 	evt->uid = uid_gid & 0xFFFFFFFF;
+	set_process_identity(evt);
+	evt->_pad = 0;
 
 	evt->cmd = saved.cmd;
 	evt->prog_type = saved.prog_type;
