@@ -3,6 +3,7 @@ package ebpf
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -162,23 +163,58 @@ func TestTamperAlertClassification(t *testing.T) {
 	if a.Kind != "bpf-management" || a.Fields["blocked"] != "true" || !strings.Contains(a.Message, "BPF_LINK_GET_FD_BY_ID") {
 		t.Fatalf("lsm alert = %+v", a)
 	}
+	a = s.buildAlert(&bpfTamperEvent{Kind: lsmKinds[3], Pid: 9, Arg: 5, Arg2: 2}, true)
+	if a.Kind != "bpf-program-load" || a.Fields["bpf_prog_type"] != "KPROBE" {
+		t.Fatalf("denied load = %+v", a)
+	}
+	// Arg2 of a denied attach is an attach type, not a program type.
+	a = s.buildAlert(&bpfTamperEvent{Kind: lsmKinds[3], Pid: 9, Arg: 28, Arg2: 24}, true)
+	if a.Kind != "bpf-program-attach" || a.Fields["bpf_prog_type"] != "" || a.Fields["bpf_cmd"] != "BPF_LINK_CREATE" {
+		t.Fatalf("denied attach = %+v", a)
+	}
+}
+
+// Neither other actors' alerts nor a lesser alert by the same actor may hold
+// back a critical one.
+func TestCriticalTamperAlertsAreNeverHeldBack(t *testing.T) {
+	s := &TamperSensor{}
+	t0 := time.Now()
+	for i := 0; i < dedupMaxKeys; i++ {
+		if ok, _ := s.admit(fmt.Sprintf("bpf-program-load|%d", i), false, t0); !ok {
+			t.Fatalf("alert %d of different actors was dropped", i)
+		}
+	}
+	if ok, _ := s.admit("bpf-program-load|new", false, t0); ok || s.dropped.Load() != 1 {
+		t.Errorf("full table: admitted=%v dropped=%d, want a counted drop", ok, s.dropped.Load())
+	}
+	for i := 0; i <= dedupMaxKeys; i++ {
+		if ok, _ := s.admit(fmt.Sprintf("signal|%d", i), true, t0); !ok {
+			t.Fatalf("critical alert %d was dropped", i)
+		}
+	}
+
+	s = &TamperSensor{}
+	s.admit("signal|7", false, t0) // SIGCONT
+	if ok, _ := s.admit("signal|7", true, t0.Add(time.Second)); !ok {
+		t.Error("SIGKILL was folded into the same process's SIGCONT")
+	}
 }
 
 func TestTamperAlertDedup(t *testing.T) {
 	s := &TamperSensor{}
 	t0 := time.Now()
-	if ok, _ := s.admit("k", t0); !ok {
+	if ok, _ := s.admit("k", false, t0); !ok {
 		t.Fatal("first alert must be emitted")
 	}
 	for i := 0; i < 5; i++ {
-		if ok, _ := s.admit("k", t0.Add(time.Second)); ok {
+		if ok, _ := s.admit("k", false, t0.Add(time.Second)); ok {
 			t.Fatal("repeat inside window must be folded")
 		}
 	}
-	if ok, n := s.admit("k", t0.Add(dedupWindow+time.Second)); !ok || n != 5 {
+	if ok, n := s.admit("k", false, t0.Add(dedupWindow+time.Second)); !ok || n != 5 {
 		t.Fatalf("after window: ok=%v folded=%d, want true/5", ok, n)
 	}
-	if ok, _ := s.admit("other", t0); !ok {
+	if ok, _ := s.admit("other", false, t0); !ok {
 		t.Fatal("different key must not be folded")
 	}
 }

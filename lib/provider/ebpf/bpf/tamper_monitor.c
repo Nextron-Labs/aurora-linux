@@ -3,14 +3,16 @@
 //
 // Tracepoints fire for signals, ptrace/process_vm_* and bpf(2) management
 // commands aimed at protected processes (Aurora itself). Events from the
-// protected process are ignored. Detection only; see tamper_lsm.c for the
-// optional enforcement layer.
+// protected process are ignored, and so are attempts by processes that the
+// kernel is bound to refuse: tracepoints fire before its permission checks.
+// Detection only; see tamper_lsm.c for the optional enforcement layer.
 
 //go:build ignore
 
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
+#include "aurora_cred.h"
 
 #define TASK_COMM_LEN 16
 
@@ -53,11 +55,24 @@ static __always_inline int is_protected(__u32 pid)
 	return bpf_map_lookup_elem(&protected_pids, &pid) != NULL;
 }
 
+// The uid Aurora runs as: its own user may signal and trace it without any
+// capability. Set before loading.
+volatile const __u32 aurora_uid = 0;
+
+static __always_inline int may_interfere(void)
+{
+	if (ac_host_caps() & (AC_BPF_CAPS | AC_CAP_KILL | AC_CAP_SYS_PTRACE))
+		return 1;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	return BPF_CORE_READ(task, cred, uid.val) == aurora_uid ||
+	       BPF_CORE_READ(task, cred, euid.val) == aurora_uid;
+}
+
 static __always_inline int emit(__u32 kind, __u32 target, __u32 arg, __u32 arg2)
 {
 	__u64 pt = bpf_get_current_pid_tgid();
 	__u32 pid = pt >> 32;
-	if (is_protected(pid))
+	if (is_protected(pid) || !may_interfere())
 		return 0;
 
 	struct tamper_event *e = bpf_ringbuf_reserve(&tamper_events, sizeof(*e), 0);

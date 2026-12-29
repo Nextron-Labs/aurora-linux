@@ -61,6 +61,12 @@ type SigmaConsumer struct {
 const (
 	secretWord  = `password|passwd|passphrase|pwd|pass|token|secret|secret[_-]?key|access[_-]?key|api[_-]?key|private[_-]?key|client[_-]?secret|credentials?`
 	secretValue = `"[^"]*"|'[^']*'|[^\s"'` + "`" + `]+`
+
+	// A written-out escape, as in printf 'x\ncurl ...': it separates words,
+	// but to a regexp its letter is part of the word that follows.
+	escapeSeq = `\\(?:[abefnrtv]|x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{4}|[0-7]{1,3})`
+	wordStart = `(?:\b|` + escapeSeq + `)`
+	space     = `(?:\s|` + escapeSeq + `)`
 )
 
 var (
@@ -71,26 +77,28 @@ var (
 	// secretValue: a bare, double-quoted or single-quoted value.
 	// The name must be a whole word (optionally prefixed, db_password):
 	// "bypass=" or "compass:" are not credentials.
-	cmdlineInlineSecretPattern = regexp.MustCompile(`(?i)(^|[^a-z0-9_-])((?:[a-z0-9]+[_-])*(?:` + secretWord + `))(\s*[:=]\s*)(` + secretValue + `)`)
-	cmdlineFlagSecretPattern   = regexp.MustCompile(`(?i)(^|\s)(--?(?:[a-z0-9]+[_-])*(?:` + secretWord + `))(\s+|=)(` + secretValue + `)`)
+	cmdlineInlineSecretPattern = regexp.MustCompile(`(?i)(^|[^a-z0-9_-]|` + escapeSeq + `)((?:[a-z0-9]+[_-])*(?:` + secretWord + `))(\s*[:=]\s*)(` + secretValue + `)`)
+	cmdlineFlagSecretPattern   = regexp.MustCompile(`(?i)(^|` + space + `)(--?(?:[a-z0-9]+[_-])*(?:` + secretWord + `))(\s+|=)(` + secretValue + `)`)
 	// A value with whitespace and shell syntax is code, not a credential.
 	codeLikeValue = regexp.MustCompile("\\s.*[;|&`<>]|[;|&`<>].*\\s|\\$\\(")
 	// https://user:password@host
-	urlCredentialPattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)@`)
+	urlCredentialPattern = regexp.MustCompile(`(?i)(` + wordStart + `[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)@`)
 	// Authorization: Bearer/Basic/Token <credential>
-	authHeaderPattern = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:bearer|basic|token|negotiate)\s+)(\S+)`)
+	authHeaderPattern = regexp.MustCompile(`(?i)(` + wordStart + `authorization\s*[:=]\s*(?:bearer|basic|token|negotiate)\s+)(\S+)`)
 	// curl -u user:pass / --user user:pass / smbclient -U user%pass
-	userPassFlagPattern = regexp.MustCompile(`(\s(?:-u|--user|-U|--proxy-user)(?:\s+|=))([^\s:%]+[:%])(\S+)`)
+	userPassFlagPattern = regexp.MustCompile(`(` + space + `(?:-u|--user|-U|--proxy-user)(?:\s+|=))([^\s:%]+[:%])(\S+)`)
+	// date -u +%H:%M:%S has the same form, but is a time format.
+	dateFormatPattern = regexp.MustCompile(`-u\s+[\\"']*\+[\\"']*%`)
 	// AWS_SECRET_ACCESS_KEY=..., GITHUB_TOKEN=..., DB_PASSWORD=...
 	envSecretPattern = regexp.MustCompile(`\b([A-Za-z0-9_]*(?i:secret|token|passw(?:or)?d|api_?key|access_?key|private_?key|credential)[A-Za-z0-9_]*=)(` + secretValue + `)`)
 	// mysql -pSECRET, mysqldump --password... (attached short option)
-	attachedPasswordPattern = regexp.MustCompile(`(?i)(\b(?:mysql\w*|mariadb\w*)\b.*?\s-p)([^\s"'` + "`" + `]\S*)`)
+	attachedPasswordPattern = regexp.MustCompile(`(?i)(` + wordStart + `(?:mysql\w*|mariadb\w*)\b.*?\s-p)([^\s"'` + "`" + `]\S*)`)
 	// sshpass -p SECRET, redis-cli -a SECRET
-	toolPasswordPattern = regexp.MustCompile(`(?i)(\b(?:sshpass\s+-p|redis-cli\b.*?\s-a)\s+)(\S+)`)
+	toolPasswordPattern = regexp.MustCompile(`(?i)(` + wordStart + `(?:sshpass\s+-p|redis-cli\b.*?\s-a)\s+)(\S+)`)
 	// curl -b/--cookie "session=SECRET; id=SECRET", --oauth2-bearer SECRET.
 	// Flags are case-sensitive: -B takes no value. Cookies may hold several
 	// name=value pairs, unquoted in a command line Aurora joined from argv.
-	curlPattern           = regexp.MustCompile(`\bcurl\b`)
+	curlPattern           = regexp.MustCompile(wordStart + `curl\b`)
 	curlSecretFlagPattern = regexp.MustCompile(`(\s(?:-b\s*|(?:--cookie|--oauth2-bearer)(?:\s+|=)))("[^"]*"|'[^']*'|[^\s;]+(?:;\s*[^\s;=]+=[^\s;]*)*;?)`)
 )
 
@@ -410,7 +418,12 @@ func sanitizeFieldForLogging(key, value string) string {
 func redactSecrets(v string) string {
 	v = urlCredentialPattern.ReplaceAllString(v, `$1[REDACTED]@`)
 	v = authHeaderPattern.ReplaceAllString(v, `$1[REDACTED]`)
-	v = userPassFlagPattern.ReplaceAllString(v, `$1$2[REDACTED]`)
+	v = userPassFlagPattern.ReplaceAllStringFunc(v, func(m string) string {
+		if dateFormatPattern.MatchString(m) {
+			return m
+		}
+		return userPassFlagPattern.ReplaceAllString(m, `$1$2[REDACTED]`)
+	})
 	v = attachedPasswordPattern.ReplaceAllString(v, `$1[REDACTED]`)
 	v = toolPasswordPattern.ReplaceAllString(v, `$1[REDACTED]`)
 	if loc := curlPattern.FindStringIndex(v); loc != nil {

@@ -208,7 +208,7 @@ Most `rule_*` fields are left out here and in the next example.
 - **Types.** Event fields are strings, including numbers and `"true"`/`"false"`. The exceptions are `event_id`, `event_process`, `ioc_score` and `ioc_line`, which are numbers, and the lists named below.
 - **Missing or empty.** A field that doesn't apply is left out. An empty string means that Aurora couldn't determine the value.
 - **Name collisions.** An event field gets the prefix `event_` if an alert field already has its name. The text of a syslog line is therefore in `event_message`, because `message` belongs to the alert.
-- **Secrets** in command lines (passwords, tokens, cookies) are replaced with `[REDACTED]`.
+- **Secrets** in command lines (passwords, tokens, cookies) are replaced with `[REDACTED]`. Aurora recognizes them by their form. It can miss a secret in a form it doesn't know, and sometimes it replaces something harmless, for example the group in `docker run -u 1000:1000`.
 - **Escaping.** `&`, `<` and `>` appear as `\u0026`, `\u003c` and `\u003e` in JSON. Parse the line before you search in a value.
 - **New fields** can appear in any version, so ignore fields you don't know. Removed or renamed fields are listed in the [release notes](releases/). There is no separate format version; use `agent_version`.
 
@@ -315,7 +315,8 @@ Records read from a real auditd log (`--audit-mode auditd`) don't have these add
 | `scheduling` | Actor fields, `changed` |
 | `control-file-write` | Actor fields, `path` |
 | `bpf-management` | Actor fields, `bpf_cmd`, `bpf_object_id` |
-| `bpf-program-load`, `bpf-program-attach` | Actor fields, `bpf_cmd`, `bpf_prog_type` (load only) |
+| `bpf-program-load` | Actor fields, `bpf_cmd`, `bpf_prog_type`, `bpf_prog_id`, `bpf_prog_name`. Without the last two if the load was blocked or Aurora uses the [tracepoint fallback](detection.md#kernel-support). |
+| `bpf-program-attach` | Actor fields, `bpf_cmd` |
 | `foreign-bpf-tracing`, `foreign-bpf-dangerous` | `bpf_prog_id`, `bpf_prog_name`, `bpf_prog_type`, `bpf_prog_tag`, `bpf_loaded_by_uid`, `bpf_loaded_at` (UTC), `bpf_dangerous_helpers` (dangerous only) |
 | `event-loss` | `events_lost`, `events_lost_total` |
 | `blind-source` | `event_source`, `consecutive_failures` |
@@ -338,7 +339,7 @@ Aurora limits how often tamper alerts are raised. Two fields say what an alert s
 | Field | Content |
 |---|---|
 | `repeated_events_folded` | Number of repeated events that were left out before this alert |
-| `alerts_dropped_by_rate_limit` | Number of alerts that the rate limit dropped before this one |
+| `alerts_dropped_by_rate_limit` | Number of alerts that the rate limit dropped before this one. Critical alerts are never dropped. |
 
 ## Outputs
 
