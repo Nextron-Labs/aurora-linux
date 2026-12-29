@@ -116,8 +116,11 @@ type TamperSensor struct {
 	prevFatal  *FatalRecord
 	wg         sync.WaitGroup
 
-	dedupMu sync.Mutex
-	dedup   map[string]*dedupState
+	// Critical alerts have a table of their own, so neither the number of
+	// other alerts nor a lesser one by the same actor can hold them back.
+	dedupMu       sync.Mutex
+	dedup         map[string]*dedupState
+	dedupCritical map[string]*dedupState
 
 	// limiter caps the rate of non-critical alerts; critical ones are never
 	// dropped. Dropped alerts are counted and reported with the next alert.
@@ -134,33 +137,43 @@ type dedupState struct {
 
 const (
 	dedupWindow = 10 * time.Second
-	// dedupMaxKeys bounds the map. Keys are (kind, actor), and the hooks
-	// only fire after the kernel's own permission checks, so unprivileged
-	// users cannot mint keys.
+	// dedupMaxKeys bounds each table. Keys are (kind, actor), and every event
+	// has passed the kernel's own permission checks (or, from hooks that run
+	// before them, comes from a process that could pass), so unprivileged
+	// users cannot mint keys. Privileged ones can: see admit.
 	dedupMaxKeys = 4096
 )
 
 // admit reports whether an alert with this key should be emitted now and how
-// many identical ones were folded into it since the last emission.
-func (s *TamperSensor) admit(key string, now time.Time) (bool, int) {
+// many identical ones were folded into it since the last emission. If the
+// table is full of recent keys, a critical alert is emitted without being
+// remembered; any other is dropped and counted.
+func (s *TamperSensor) admit(key string, critical bool, now time.Time) (bool, int) {
 	s.dedupMu.Lock()
 	defer s.dedupMu.Unlock()
 	if s.dedup == nil {
-		s.dedup = map[string]*dedupState{}
+		s.dedup, s.dedupCritical = map[string]*dedupState{}, map[string]*dedupState{}
 	}
-	st, ok := s.dedup[key]
+	table := s.dedup
+	if critical {
+		table = s.dedupCritical
+	}
+	st, ok := table[key]
 	if !ok {
-		if len(s.dedup) >= dedupMaxKeys {
-			for k, v := range s.dedup { // drop expired entries
+		if len(table) >= dedupMaxKeys {
+			for k, v := range table { // drop expired entries
 				if now.Sub(v.last) >= dedupWindow {
-					delete(s.dedup, k)
+					delete(table, k)
 				}
 			}
-			if len(s.dedup) >= dedupMaxKeys {
-				return false, 0 // still full of fresh keys: shed load
+			if len(table) >= dedupMaxKeys {
+				if !critical {
+					s.dropped.Add(1)
+				}
+				return critical, 0
 			}
 		}
-		s.dedup[key] = &dedupState{last: now}
+		table[key] = &dedupState{last: now}
 		return true, 0
 	}
 	if now.Sub(st.last) < dedupWindow {
@@ -304,6 +317,9 @@ func (s *TamperSensor) initTracepoints() error {
 	spec, err := loadTamperMonitor()
 	if err != nil {
 		return classifyBPFError(err, "tamper_monitor")
+	}
+	if err := spec.Variables["aurora_uid"].Set(uint32(os.Getuid())); err != nil {
+		return fmt.Errorf("setting Aurora's uid in tamper_monitor: %w", err)
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
@@ -485,11 +501,18 @@ func (s *TamperSensor) read(rd *ringbuf.Reader, blocked bool, alert func(TamperA
 		if blocked {
 			raw.Kind = lsmKinds[raw.Kind]
 		}
+		if raw.Kind == tkBPFLoad {
+			if d := decodeProgDesc(&raw.Path); d.inert(helperImmNames()) {
+				log.WithFields(log.Fields{"program": d.String(), "actor_pid": raw.Pid}).
+					Debug("Another process loaded an eBPF program that can do nothing (a feature probe)")
+				continue
+			}
+		}
 		a := s.buildAlert(&raw, blocked)
 		// Dedup per (kind, actor): argument variations by the same actor
 		// (signal numbers, bpf commands) cannot defeat it.
 		key := fmt.Sprintf("%s|%d|%t", a.Kind, raw.Pid, blocked)
-		ok, folded := s.admit(key, time.Now())
+		ok, folded := s.admit(key, a.Severity == SeverityCritical, time.Now())
 		if !ok {
 			continue
 		}
@@ -635,9 +658,14 @@ func (s *TamperSensor) buildAlert(e *bpfTamperEvent, blocked bool) TamperAlert {
 	case tkBPFMgmt:
 		a.Kind = "bpf-management"
 		f["bpf_cmd"] = bpfCmdName2(e.Arg)
-		if e.Arg == 5 || e.Arg == 17 || e.Arg == 28 { // denied load/attach (LSM stream)
+		switch e.Arg { // denied load or attach (LSM stream)
+		case 5:
 			a.Kind = "bpf-program-load"
 			f["bpf_prog_type"] = bpfProgTypeName(e.Arg2)
+		case 17, 28:
+			a.Kind = "bpf-program-attach"
+		}
+		if a.Kind != "bpf-management" {
 			a.Message = fmt.Sprintf("%s (pid %d) %s %s of a tracing-class eBPF program that can observe or interfere with Aurora", comm, e.Pid, verb, bpfCmdName2(e.Arg))
 			break
 		}
@@ -649,6 +677,14 @@ func (s *TamperSensor) buildAlert(e *bpfTamperEvent, blocked bool) TamperAlert {
 	case tkBPFLoad:
 		a.Kind = "bpf-program-load"
 		f["bpf_cmd"] = "BPF_PROG_LOAD"
+		if d := decodeProgDesc(&e.Path); d.Type != 0 {
+			f["bpf_prog_type"] = bpfProgTypeName(d.Type)
+			f["bpf_prog_id"] = strconv.FormatUint(uint64(d.ID), 10)
+			f["bpf_prog_name"] = d.Name
+			a.Message = fmt.Sprintf("%s (pid %d) loaded the %s, which can observe or interfere with Aurora", comm, e.Pid, &d)
+			break
+		}
+		// Tracepoint fallback: only the attempt is known.
 		f["bpf_prog_type"] = bpfProgTypeName(e.Arg2)
 		a.Message = fmt.Sprintf("%s (pid %d) %s to load a %s eBPF program that can observe or interfere with Aurora", comm, e.Pid, verb, bpfProgTypeName(e.Arg2))
 	case tkBPFAttach:

@@ -15,7 +15,8 @@
 //     could blind or kill the sensors (bpf_probe_write_user,
 //     bpf_override_return, bpf_send_signal, sched_ext). pid 1 may still load
 //     (systemd's own BPF-LSM programs).
-// Every denial is reported through the ring buffer.
+// Denials are reported through the ring buffer, except bpf(2) calls that the
+// kernel would refuse anyway: lsm/bpf runs before its permission checks.
 
 //go:build ignore
 
@@ -23,6 +24,7 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
+#include "aurora_cred.h"
 
 #define TASK_COMM_LEN 16
 #define EPERM 1
@@ -255,6 +257,13 @@ static __always_inline int tracing_attach(__u32 a)
 	return 0;
 }
 
+static __always_inline int deny_bpf(__u32 cmd, __u32 arg2)
+{
+	if (!(ac_host_caps() & AC_BPF_CAPS))
+		return -EPERM;
+	return deny(LK_BPF, 0, cmd, arg2);
+}
+
 SEC("lsm/bpf")
 int BPF_PROG(tamper_bpf, int cmd, union bpf_attr *attr, unsigned int size)
 {
@@ -266,23 +275,23 @@ int BPF_PROG(tamper_bpf, int cmd, union bpf_attr *attr, unsigned int size)
 	case BPF_PROG_LOAD: {
 		__u32 t = BPF_CORE_READ(attr, prog_type);
 		if (me != 1 && tracing_type(t))
-			return deny(LK_BPF, 0, cmd, t);
+			return deny_bpf(cmd, t);
 		return 0;
 	}
 	case BPF_LINK_CREATE: {
 		__u32 a = BPF_CORE_READ(attr, link_create.attach_type);
 		if (me != 1 && tracing_attach(a))
-			return deny(LK_BPF, 0, cmd, a);
+			return deny_bpf(cmd, a);
 		return 0;
 	}
 	case BPF_RAW_TRACEPOINT_OPEN:
 		if (me != 1)
-			return deny(LK_BPF, 0, cmd, 0);
+			return deny_bpf(cmd, 0);
 		return 0;
 	case BPF_LINK_GET_FD_BY_ID: {
 		__u32 id = BPF_CORE_READ(attr, link_id);
 		if (bpf_map_lookup_elem(&lsm_link_ids, &id))
-			return deny(LK_BPF, 0, cmd, id);
+			return deny_bpf(cmd, id);
 		return 0;
 	}
 	}

@@ -33,7 +33,8 @@ var tracingProgTypes = map[ebpf.ProgramType]bool{
 }
 
 // helperImmNames maps the call immediates the kernel reports in dumped
-// instructions to dangerous helper names. Many kernels expose helper calls as
+// instructions to the names of the helpers in dangerousHelpers and
+// probeHelpers. Many kernels expose helper calls as
 // (function address - __bpf_call_base) instead of the helper ID, so the
 // addresses are resolved through /proc/kallsyms (needs root/CAP_SYSLOG).
 var helperImmNames = sync.OnceValue(func() map[int64]string {
@@ -46,8 +47,15 @@ var helperImmNames = sync.OnceValue(func() map[int64]string {
 })
 
 func parseHelperImms(r io.Reader) map[int64]string {
-	want := map[string]bool{"__bpf_call_base": true}
+	names := make([]string, 0, len(dangerousHelpers)+len(probeHelpers))
 	for _, n := range dangerousHelpers {
+		names = append(names, n)
+	}
+	for n := range probeHelpers {
+		names = append(names, n)
+	}
+	want := map[string]bool{"__bpf_call_base": true}
+	for _, n := range names {
 		want[n] = true
 	}
 	addrs := map[string]uint64{}
@@ -66,7 +74,7 @@ func parseHelperImms(r io.Reader) map[int64]string {
 		return nil
 	}
 	out := map[int64]string{}
-	for _, n := range dangerousHelpers {
+	for _, n := range names {
 		if a, ok := addrs[n]; ok {
 			out[int64(int32(a-base))] = n
 		}
@@ -88,7 +96,7 @@ func helpersUsedWith(insns asm.Instructions, immNames map[int64]string) []string
 		if name, ok := dangerousHelpers[asm.BuiltinFunc(ins.Constant)]; ok {
 			found[name] = true
 		}
-		if name, ok := immNames[ins.Constant]; ok {
+		if name, ok := immNames[ins.Constant]; ok && !probeHelpers[name] {
 			found[name] = true
 		}
 	}
