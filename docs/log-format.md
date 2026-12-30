@@ -8,7 +8,8 @@ It applies to v0.5.0 and later. v0.4.0 has `sigma_tags`, a copy of `rule_tags`, 
 - [General rules](#general-rules)
 - [Common fields](#common-fields)
 - [Sigma alerts](#sigma-alerts)
-- [Event fields](#event-fields)
+- [Event fields](#event-fields): what each `event_id` means
+- [Process fields](#process-fields): which fields name the process
 - [IOC alerts](#ioc-alerts)
 - [Tamper alerts](#tamper-alerts)
 - [Outputs](#outputs)
@@ -163,7 +164,7 @@ Most `rule_*` fields are left out here and in the next example.
   "event_source": "LinuxEBPF:NetConnect",
   "event_process": 3179,
   "event_time": "2026-12-27T18:45:25.523419013Z",
-  "Image": "/usr/bin/bash",
+  "Image": "/usr/bin/nc.openbsd",
   "User": "root",
   "ProcessId": "3179",
   "Protocol": "tcp",
@@ -173,9 +174,9 @@ Most `rule_*` fields are left out here and in the next example.
   "DestinationIp": "203.0.113.7",
   "DestinationPort": "4444",
   "DestinationHostname": "",
-  "CommandLine": "bash -c </dev/tcp/203.0.113.7/4444",
-  "ParentImage": "/usr/sbin/cron",
-  "ParentCommandLine": "/usr/sbin/cron -f"
+  "CommandLine": "nc 203.0.113.7 4444",
+  "ParentImage": "/usr/bin/bash",
+  "ParentCommandLine": "bash"
 }
 ```
 
@@ -222,7 +223,7 @@ Every alert has these fields:
 | Field | Type | Content |
 |---|---|---|
 | `timestamp` | string | When the event happened, in RFC 3339 with up to nanoseconds. It has the host's UTC offset, for example `2026-12-27T19:45:45.670363716+01:00`. |
-| `level` | string | `informational`, `low`, `medium`, `high` or `critical` |
+| `level` | string | How severe the alert is: `informational`, `low`, `medium`, `high` or `critical`. See [Levels](#levels). |
 | `message` | string | `Sigma match`, `IOC match`, or `Aurora tamper alert: ` and a description |
 | `alert_type` | string | `sigma`, `ioc` or `tamper` |
 | `alert_id` | string | UUID of this alert. It is the same in every output, so copies of one alert can be matched up. |
@@ -230,9 +231,17 @@ Every alert has these fields:
 | `agent_hostname` | string | The host's name |
 | `agent_version` | string | Aurora's version |
 
-## Sigma alerts
+### Levels
 
-`level` is the rule's level. A rule without a valid level gives `medium`.
+Use `level` to filter and sort alerts: it is in every alert and has the same five values everywhere. Each alert type also has a field that says where the level comes from:
+
+| Alert | Field | Compared with `level` |
+|---|---|---|
+| Sigma | `rule_level` | The level as the rule writes it. If it is missing or unknown, `level` is `medium`. |
+| IOC | `ioc_level` | The same. It follows from `ioc_score`, see [Detection](detection.md#ioc-matching). |
+| Tamper | `tamper_severity` | The same |
+
+## Sigma alerts
 
 | Field | Type | Content |
 |---|---|---|
@@ -291,6 +300,23 @@ Alerts on these records also have `CommandLine`, `ParentImage`, `ParentCommandLi
 
 Records read from a real auditd log (`--audit-mode auditd`) don't have these added fields.
 
+## Process fields
+
+The event decides which fields name the process, because Sigma rules expect the names of the log they were written for:
+
+| | Process start, file, network, BPF (`event_id` 1, 3, 11, 100) | auditd-style record (200) | Real auditd log (0) | Syslog (300) | Tamper alert |
+|---|---|---|---|---|---|
+| Program | `Image` | `exe` | `exe` | `program` (as the line gives it) | `actor_exe` |
+| Command line | `CommandLine` | `CommandLine` | | | `actor_cmdline` |
+| Pid | `ProcessId` | `pid` | `pid` | `pid` | `actor_pid` |
+| User | `User` (name) | `uid` (number) | `uid` | | `actor_uid` (number) |
+| Process name | | `comm` | `comm` | | `actor_comm` |
+| Parent | `ParentImage`, `ParentCommandLine` | `ParentImage`, `ParentCommandLine`, `ppid` | `ppid` | | |
+
+- `ParentProcessId` is only in process start events.
+- IOC alerts also have the pid as a number in `event_process`. It is `0` if no process is known.
+- Some inbound connections have no process, see [Detection](detection.md#network-connections).
+
 ## IOC alerts
 
 | Field | Type | Content |
@@ -304,7 +330,7 @@ Records read from a real auditd log (`--audit-mode auditd`) don't have these add
 | `ioc_false_positive_regex` | string | Filename IOCs: the entry's exclusion, if it has one |
 | `ioc_indicator` | string | C2 IOCs: the IP address or domain |
 | `event_provider` | string | The first part of `event_source`, for example `LinuxEBPF` |
-| `event_process` | number | The process's pid |
+| `event_process` | number | The process's pid, `0` if unknown |
 | `event_time` | string | Same time as `timestamp`, in UTC |
 
 `event_id`, `event_source` and the event's own fields are described in [Event fields](#event-fields).
