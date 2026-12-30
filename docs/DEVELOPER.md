@@ -737,7 +737,8 @@ exited, if the entry is not younger than the child. The distributor does not
 fill in a parent that `parentOf` left out.
 
 Alerts on all events but execs get `CommandLine`, `ParentImage` and
-`ParentCommandLine` (auditd-style records also `audit_rule`) through
+`ParentCommandLine` (auditd-style records also `audit_rule`, those of `mknod`
+also `name` and `file_type`) through
 `provider.AlertFielder`, which `sigma.AlertEventFields` calls after a match of
 a rule or IOC. They must not become event fields: the auditd rules' keyword
 lists search every field of a record, and looking them up for every event would

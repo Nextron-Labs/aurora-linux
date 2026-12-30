@@ -178,7 +178,9 @@ func auditRecordsForHook(raw *bpfHookEvent, p *auditProc, watches *watchSet, reg
 	var events []provider.Event
 	if raw.Op == hookOpMknodSpecial {
 		// lnx_auditd_susp_special_file_creation_via_mknod_syscall
-		events = append(events, p.syscallRecord())
+		rec := p.syscallRecord()
+		rec.newNode = newNodeFromHook(raw)
+		events = append(events, rec)
 	}
 	for i, it := range items {
 		recName, rule, ok := resolveHookName(it, watches, reg)

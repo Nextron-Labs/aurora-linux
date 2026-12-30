@@ -2,6 +2,7 @@ package ebpf
 
 import (
 	"os"
+	"syscall"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -46,11 +47,12 @@ func (l *Listener) withProcess(events []provider.Event, p *auditProc, startNs, e
 
 // AlertFields returns what an event other than an exec leaves out (the
 // provider.AlertFielder interface): the process's command line and parent,
-// named as in process_creation events, and the audit rule behind the key of an
-// auditd-shaped record. They are not event fields: looking them up for every
-// event would cost too much, real auditd records don't have them, the auditd
-// rules' keyword lists search every field of a record, and filename IOCs would
-// match a command line again with every file the process creates.
+// named as in process_creation events, the audit rule behind the key of an
+// auditd-shaped record, and the file a mknod call creates. They are not event
+// fields: looking them up for every event would cost too much, real auditd
+// records don't have them, the auditd rules' keyword lists search every field
+// of a record, and filename IOCs would match a command line again with every
+// file the process creates.
 func (e *ebpfEvent) AlertFields() map[string]string {
 	if e.id.EventID == EventIDProcessCreation {
 		return nil
@@ -62,6 +64,10 @@ func (e *ebpfEvent) AlertFields() map[string]string {
 		}
 	}
 	add("audit_rule", e.ruleText())
+	if e.newNode != nil {
+		add("name", e.newNode.path)
+		add("file_type", e.newNode.fileType)
+	}
 	if e.proc != nil {
 		cmdline, parentImage, parentCmdline := e.proc.resolve()
 		add("CommandLine", cmdline)
@@ -69,6 +75,51 @@ func (e *ebpfEvent) AlertFields() map[string]string {
 		add("ParentCommandLine", parentCmdline)
 	}
 	return out
+}
+
+// newNode is the file a mknod call creates. auditd names it on a PATH record,
+// but the Sigma rule matches the SYSCALL record, which doesn't.
+type newNode struct {
+	path     string
+	fileType string
+}
+
+// newNodeFromHook returns the file of a hookOpMknodSpecial event. If the
+// kernel's walk stopped before the root, the start of the path is unknown and
+// the path begins with "...".
+func newNodeFromHook(raw *bpfHookEvent) *newNode {
+	p := boundedStr(raw.Path[:], raw.PathLen)
+	if p != "" && raw.Flags&hookFlagPath1Partial != 0 {
+		p = "..." + p
+	}
+	return &newNode{path: p, fileType: fileTypeName(raw.Mode)}
+}
+
+// newNodeFromSyscall is the same for the mknod tracepoints, whose events have
+// the mode in Flags.
+func newNodeFromSyscall(raw *bpfAuditEvent) *newNode {
+	return &newNode{
+		path:     auditPathName(raw.Pid, cstr(raw.Path[:], int(raw.PathLen)), raw.Dfd),
+		fileType: fileTypeName(raw.Flags),
+	}
+}
+
+// fileTypeName names the file type bits of a mode, "" if they are none that
+// mknod(2) accepts.
+func fileTypeName(mode uint32) string {
+	switch mode & syscall.S_IFMT {
+	case syscall.S_IFIFO:
+		return "fifo"
+	case syscall.S_IFCHR:
+		return "character device"
+	case syscall.S_IFBLK:
+		return "block device"
+	case syscall.S_IFSOCK:
+		return "socket"
+	case syscall.S_IFREG, 0: // mknod(2): no type means a regular file
+		return "regular file"
+	}
+	return ""
 }
 
 // ruleText returns the rule that set the record's key, in auditctl syntax:

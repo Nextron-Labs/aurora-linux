@@ -150,6 +150,61 @@ func TestAuditRuleTexts(t *testing.T) {
 	wantFields(t, "sysinfo", alertFields(t, recs[0]), map[string]string{})
 }
 
+// The mknod rule matches the SYSCALL record, which doesn't name the file. The
+// alert must, whichever probe saw the call, and the file must not become a
+// field of the record.
+func TestMknodAlertNamesTheFile(t *testing.T) {
+	ws := newWatchSet(defaultAuditWatches)
+	hook := func(path string, mode, flags uint32) []provider.Event {
+		raw := &bpfHookEvent{Op: hookOpMknodSpecial, Access: uint32(permWrite), Mode: mode, Flags: flags}
+		raw.PathLen = uint32(copy(raw.Path[:], path))
+		return auditRecordsForHook(raw, &auditProc{}, ws, nil, nil)
+	}
+	call := func(op uint32, path string, mode uint32) []provider.Event {
+		raw := &bpfAuditEvent{Op: op, Dfd: atFDCWD, Flags: mode}
+		raw.PathLen = uint32(copy(raw.Path[:], path))
+		return auditRecordsForSyscall(raw, &auditProc{}, ws, nil)
+	}
+	for _, c := range []struct {
+		what       string
+		recs       []provider.Event
+		name, kind string
+	}{
+		{"fifo", hook("/run/systemd/sessions/4.ref", 0o010600, 0), "/run/systemd/sessions/4.ref", "fifo"},
+		{"disk", hook("/tmp/sda", 0o060644, 0), "/tmp/sda", "block device"},
+		{"incomplete path", hook("/d/e/null", 0o020666, hookFlagPath1Partial), ".../d/e/null", "character device"},
+		{"no path", hook("", 0o020666, 0), "", "character device"},
+		{"mknod(2)", call(auditOpMknod, "/tmp/p", 0o010644), "/tmp/p", "fifo"},
+		{"mknodat(2)", call(auditOpMknodat, "/tmp/../dev/x", 0o020600), "/dev/x", "character device"},
+		{"mknodat(2), no type", call(auditOpMknodat, "/tmp/f", 0o644), "/tmp/f", "regular file"},
+		{"mknodat(2), invalid type", call(auditOpMknodat, "/tmp/f", 0o040755), "/tmp/f", ""},
+	} {
+		if len(c.recs) != 1 {
+			t.Fatalf("%s: got %d records", c.what, len(c.recs))
+		}
+		want := map[string]string{}
+		if c.name != "" {
+			want["name"] = c.name
+		}
+		if c.kind != "" {
+			want["file_type"] = c.kind
+		}
+		wantFields(t, c.what, alertFields(t, c.recs[0]), want)
+		if c.recs[0].Value("name").Valid || c.recs[0].Value("file_type").Valid {
+			t.Errorf("%s: rules can see the file", c.what)
+		}
+	}
+
+	// A watched path also gets its PATH record, as with auditd.
+	recs := hook("/etc/systemd/system/x.service", 0o010600, 0)
+	if len(recs) != 2 || recs[1].Value("name").String != "/etc/systemd/system/x.service" {
+		t.Fatalf("watched path: %d records", len(recs))
+	}
+	if _, ok := alertFields(t, recs[1])["file_type"]; ok {
+		t.Error("the PATH record has the SYSCALL record's file_type")
+	}
+}
+
 // A record made later by a process must get that process's data, not that of
 // another process with the same pid or of another program it exec'd.
 func TestAlertFieldsOfLaterRecords(t *testing.T) {

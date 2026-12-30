@@ -40,11 +40,14 @@ Only `process_creation` events have a command line and a parent for rules to mat
 |---|---|
 | `CommandLine` | The process's command line |
 | `ParentImage`, `ParentCommandLine` | Its parent |
+| `name`, `file_type` | Only on `mknod` records: the path the call creates, and what it is: `fifo`, `character device` or `block device` |
 | `audit_rule` | Only on auditd-style records: the watch or rule that set `key`, in `auditctl` syntax, for example `-w /usr/bin/ssh -p x -k susp_activity` |
 
 - They are added after a rule or IOC has matched, so they can't change what matches.
 - A field is left out when Aurora can't confirm that its value belongs to this process, for example after a pid was reused.
 - In `cmd > file`, the shell opens the file just before it becomes `cmd`. `Image` and `CommandLine` usually name `cmd`.
+- Before kernel 5.17, Aurora sees only the last folders of a deeply nested path. The `name` of a `mknod` record then starts with `...`.
+- On kernels without fentry/fexit or without the `security_path_mknod` hook (`CONFIG_SECURITY_PATH`), `file_type` can also be `socket` or `regular file`.
 - Watch paths in `audit_rule` may hold wildcards, which `auditctl` doesn't accept.
 
 ### Network connections

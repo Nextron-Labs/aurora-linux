@@ -324,8 +324,9 @@ PATH_PROG(chown,      AOP_CHOWN,       0,  -1,  -1, -1, -1)
 PATH_PROG(lchown,     AOP_LCHOWN,      0,  -1,  -1, -1, -1)
 PATH_PROG(fchownat,   AOP_FCHOWNAT,    1,  -1,   0, -1, -1)
 PATH_PROG(utimensat,  AOP_UTIMENSAT,   1,  -1,   0, -1, -1)
-PATH_PROG(mknod,      AOP_MKNOD,       0,  -1,  -1, -1, -1)
-PATH_PROG(mknodat,    AOP_MKNODAT,     1,  -1,   0, -1, -1)
+// For mknod, flags is the mode: it says what kind of file is created.
+PATH_PROG(mknod,      AOP_MKNOD,       0,  -1,  -1, -1,  1)
+PATH_PROG(mknodat,    AOP_MKNODAT,     1,  -1,   0, -1,  2)
 
 // openat2 carries its flags in struct open_how (first u64).
 SEC("tracepoint/syscalls/sys_enter_openat2")

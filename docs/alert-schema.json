@@ -37,6 +37,10 @@
     },
 
     "audit_rule": {"type": "string", "description": "The audit rule that set key, in auditctl syntax."},
+    "file_type": {
+      "enum": ["fifo", "character device", "block device", "socket", "regular file"],
+      "description": "What a mknod call creates. Its path is in name."
+    },
 
     "ioc_type": {"enum": ["filename", "c2"]},
     "ioc_field": {"type": "string"},
