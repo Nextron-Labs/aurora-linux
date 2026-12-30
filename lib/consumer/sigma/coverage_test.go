@@ -1,6 +1,7 @@
 package sigma
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,6 +200,63 @@ func TestRedactionAfterWrittenOutEscapes(t *testing.T) {
 			if got := sanitizeFieldForLogging("CommandLine", in); got != want {
 				t.Errorf("%s\n got %s\nwant %s", in, got, want)
 			}
+		}
+	}
+}
+
+// sshpass takes its password attached to -p, after it or in SSHPASS. Behind the
+// command it runs, -p belongs to that command (ssh: the port).
+func TestRedactSshpass(t *testing.T) {
+	for in, want := range map[string]string{
+		`sshpass -pSECRET ssh root@db1`:                  `sshpass -p[REDACTED] ssh root@db1`,
+		`/usr/bin/sshpass -pSECRET scp -P 22 a b:`:       `/usr/bin/sshpass -p[REDACTED] scp -P 22 a b:`,
+		`sshpass -p SECRET ssh -p 2222 db1`:              `sshpass -p [REDACTED] ssh -p 2222 db1`,
+		`sshpass -pSECRET ssh -p2222 db1`:                `sshpass -p[REDACTED] ssh -p2222 db1`,
+		`sshpass -v -pSECRET ssh db1`:                    `sshpass -v -p[REDACTED] ssh db1`,
+		`sshpass -vpSECRET ssh db1`:                      `sshpass -vp[REDACTED] ssh db1`,
+		`sshpass -P PIN: -pSECRET ssh db1`:               `sshpass -P PIN: -p[REDACTED] ssh db1`,
+		`sshpass -P Enter PIN: -p SECRET ssh db1`:        `sshpass -P Enter PIN: -p [REDACTED] ssh db1`,
+		`sh -c "sshpass -P 'Enter PIN' -pSECRET ssh a"`:  `sh -c "sshpass -P 'Enter PIN' -p[REDACTED] ssh a"`,
+		`sh -c "sshpass -p'SECRET SECRET' ssh db1"`:      `sh -c "sshpass -p[REDACTED] ssh db1"`,
+		`sh -c 'sshpass -p "SECRET SECRET" ssh db1'`:     `sh -c 'sshpass -p [REDACTED] ssh db1'`,
+		`sshpass -pSECRET ssh a; sshpass -pSECRET ssh b`: `sshpass -p[REDACTED] ssh a; sshpass -p[REDACTED] ssh b`,
+		`printf 'x\nsshpass -pSECRET ssh db1`:            `printf 'x\nsshpass -p[REDACTED] ssh db1`,
+		`sh -c SSHPASS=SECRET sshpass -e ssh db1`:        `sh -c SSHPASS=[REDACTED] sshpass -e ssh db1`,
+		`sh -c export SSHPASS='SECRET SECRET'; true`:     `sh -c export SSHPASS=[REDACTED]; true`,
+		// No password in these.
+		`sshpass -e ssh -p 2222 db1`:                 `sshpass -e ssh -p 2222 db1`,
+		`sshpass -f /root/pw ssh -p2222 db1`:         `sshpass -f /root/pw ssh -p2222 db1`,
+		`sshpass -f/root/pw ssh -p 2222 db1`:         `sshpass -f/root/pw ssh -p 2222 db1`,
+		`sshpass -d 3 ssh -p 2222 db1`:               `sshpass -d 3 ssh -p 2222 db1`,
+		`sh -c 'sshpass -p "$(cat /root/pw)" ssh a'`: `sh -c 'sshpass -p "$(cat /root/pw)" ssh a'`,
+	} {
+		if got := sanitizeFieldForLogging("CommandLine", in); got != want {
+			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		}
+	}
+
+	// The same in the arguments of an auditd EXECVE record.
+	for in, want := range map[string]string{
+		"sshpass|-pSECRET|ssh|-p2222|db1":          "sshpass|-p[REDACTED]|ssh|-p2222|db1",
+		"/usr/bin/sshpass|-p|SECRET|ssh|-p|22|db1": "/usr/bin/sshpass|-p|[REDACTED]|ssh|-p|22|db1",
+		"sshpass|-v|-pSECRET|ssh|db1":              "sshpass|-v|-p[REDACTED]|ssh|db1",
+		"sshpass|-vpSECRET|ssh|db1":                "sshpass|-vp[REDACTED]|ssh|db1",
+		"sshpass|-P|Enter PIN|-p|SECRET|ssh|db1":   "sshpass|-P|Enter PIN|-p|[REDACTED]|ssh|db1",
+		"sshpass|-e|ssh|-p|2222|db1":               "sshpass|-e|ssh|-p|2222|db1",
+		"sshpass|-f|/root/pw|ssh|-p2222|db1":       "sshpass|-f|/root/pw|ssh|-p2222|db1",
+		"sshpass|-p":                               "sshpass|-p",
+	} {
+		args := strings.Split(in, "|")
+		f := make(map[string]string, len(args))
+		for i, a := range args {
+			f[fmt.Sprintf("a%d", i)] = a
+		}
+		redactArgv(f)
+		for i := range args {
+			args[i] = f[fmt.Sprintf("a%d", i)]
+		}
+		if got := strings.Join(args, "|"); got != want || len(f) != len(args) {
+			t.Errorf("%s\n got %s (%d fields)\nwant %s", in, got, len(f), want)
 		}
 	}
 }
