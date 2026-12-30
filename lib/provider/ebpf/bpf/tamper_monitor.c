@@ -33,7 +33,7 @@ struct tamper_event {
 	__u32 uid;
 	__u32 target;  // protected pid, 0 for bpf kinds
 	__u32 arg;     // signal / ptrace request / bpf cmd
-	__u32 arg2;    // bpf prog type
+	__u32 arg2;    // bpf prog type, or ID of the bpf object (0 = unknown)
 	char  comm[TASK_COMM_LEN];
 };
 
@@ -193,8 +193,14 @@ SEC("tracepoint/syscalls/sys_enter_bpf")
 int tamper_bpf(struct trace_event_raw_sys_enter *ctx)
 {
 	__u32 cmd = (__u32)ctx->args[0];
-	if (mgmt_cmd(cmd))
-		return emit(TK_BPF_MGMT, 0, cmd, 0);
+	if (mgmt_cmd(cmd)) {
+		// The *_GET_FD_BY_ID commands name the object by its ID, the
+		// first attribute. The others don't tell whose object it is.
+		__u32 id = 0;
+		if (cmd == 13 || cmd == 14 || cmd == 30)
+			bpf_probe_read_user(&id, sizeof(id), (const void *)ctx->args[1]);
+		return emit(TK_BPF_MGMT, 0, cmd, id);
+	}
 
 	if (cmd == 5 /* BPF_PROG_LOAD */) {
 		__u32 prog_type = 0;

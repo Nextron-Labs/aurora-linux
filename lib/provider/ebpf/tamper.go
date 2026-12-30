@@ -107,6 +107,7 @@ type TamperSensor struct {
 	monLinks []link.Link
 	monRd    *ringbuf.Reader
 	hooks    bool // security-hook detection (vs. tracepoint fallback)
+	own      BPFObjectIDs
 
 	lsm      *ebpf.Collection
 	lsmLinks []link.Link
@@ -430,8 +431,9 @@ func (s *TamperSensor) OwnObjects() BPFObjectIDs {
 }
 
 // ProtectObjects registers Aurora's BPF objects: any other process obtaining
-// an fd to them is reported (and denied in enforce mode).
+// an fd to them is reported (and denied in enforce mode). Call it before Run.
 func (s *TamperSensor) ProtectObjects(ids BPFObjectIDs) {
+	s.own = ids
 	put := func(c *ebpf.Collection, name string, vals []uint32) {
 		if c == nil || c.Maps[name] == nil {
 			return
@@ -671,6 +673,12 @@ func (s *TamperSensor) buildAlert(e *bpfTamperEvent, blocked bool) TamperAlert {
 		}
 		if e.Arg2 != 0 {
 			f["bpf_object_id"] = strconv.FormatUint(uint64(e.Arg2), 10)
+		}
+		if !blocked && !s.hooks && !s.own.named(e.Arg, e.Arg2) {
+			// The tracepoint fallback sees the calls on everybody's objects.
+			a.Severity = SeverityMedium
+			a.Message = fmt.Sprintf("%s (pid %d) %s %s on an eBPF object that Aurora can't identify as its own: it may belong to other software", comm, e.Pid, verb, bpfCmdName2(e.Arg))
+			break
 		}
 		a.Severity = SeverityCritical
 		a.Message = fmt.Sprintf("%s (pid %d) %s %s on one of Aurora's eBPF objects: it can detach, replace or alter monitoring", comm, e.Pid, verb, bpfCmdName2(e.Arg))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,54 @@ func TestTamperAlertClassification(t *testing.T) {
 	a = s.buildAlert(&bpfTamperEvent{Kind: lsmKinds[3], Pid: 9, Arg: 28, Arg2: 24}, true)
 	if a.Kind != "bpf-program-attach" || a.Fields["bpf_prog_type"] != "" || a.Fields["bpf_cmd"] != "BPF_LINK_CREATE" {
 		t.Fatalf("denied attach = %+v", a)
+	}
+}
+
+// The tracepoint fallback sees every bpf(2) call, also those on other
+// software's objects. Only an ID tells that the object is Aurora's.
+func TestFallbackBPFManagementAlerts(t *testing.T) {
+	own := BPFObjectIDs{Programs: []uint32{11}, Maps: []uint32{12}, Links: []uint32{13}}
+	build := func(hooks, blocked bool, cmd, id uint32) TamperAlert {
+		s := &TamperSensor{pid: 100, hooks: hooks}
+		s.ProtectObjects(own)
+		e := &bpfTamperEvent{Kind: tkBPFMgmt, Pid: 4242, Arg: cmd, Arg2: id}
+		copy(e.Comm[:], "bpftool")
+		return s.buildAlert(e, blocked)
+	}
+	const (
+		objGet, progDetach, progByID, mapByID, linkUpdate, linkByID, linkDetach = 7, 9, 13, 14, 29, 30, 34
+		aurora                                                                  = "on one of Aurora's eBPF objects"
+		unknown                                                                 = "can't identify as its own"
+	)
+	for _, c := range []struct {
+		cmd, id  uint32
+		severity string
+		message  string
+	}{
+		{progByID, 11, SeverityCritical, aurora},
+		{mapByID, 12, SeverityCritical, aurora},
+		{linkByID, 13, SeverityCritical, aurora},
+		{progByID, 12, SeverityMedium, unknown}, // the ID of a map: programs have IDs of their own
+		{progByID, 57, SeverityMedium, unknown},
+		{linkByID, 0, SeverityMedium, unknown}, // ID not readable
+		{objGet, 0, SeverityMedium, unknown},
+		{progDetach, 0, SeverityMedium, unknown},
+		{linkUpdate, 0, SeverityMedium, unknown},
+		{linkDetach, 0, SeverityMedium, unknown},
+	} {
+		a := build(false, false, c.cmd, c.id)
+		if a.Kind != "bpf-management" || a.Severity != c.severity || !strings.Contains(a.Message, c.message) {
+			t.Errorf("fallback, %s of object %d: %s %q, want %s and %q", bpfCmdName2(c.cmd), c.id, a.Severity, a.Message, c.severity, c.message)
+		}
+		if id, want := a.Fields["bpf_object_id"], strconv.Itoa(int(c.id)); c.id != 0 && id != want || c.id == 0 && id != "" {
+			t.Errorf("fallback, %s of object %d: bpf_object_id %q", bpfCmdName2(c.cmd), c.id, id)
+		}
+	}
+	// The security hooks and BPF-LSM report calls on Aurora's objects only.
+	for _, blocked := range []bool{false, true} {
+		if a := build(!blocked, blocked, progByID, 11); a.Severity != SeverityCritical || !strings.Contains(a.Message, aurora) {
+			t.Errorf("blocked=%v: %s %q, want critical", blocked, a.Severity, a.Message)
+		}
 	}
 }
 
