@@ -165,7 +165,7 @@ func (p Parameters) ResolveAuditMode() (string, error) {
 
 // DefaultVersion is the version Aurora reports when the build does not set
 // one (see -X main.version in the Makefile and release workflow).
-const DefaultVersion = "0.5.1"
+const DefaultVersion = "0.5.2"
 
 // DefaultParameters returns parameters with sensible defaults.
 func DefaultParameters() Parameters {
