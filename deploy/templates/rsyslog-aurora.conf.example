@@ -12,6 +12,8 @@ input(
   Severity="info"
   Facility="local6"
   PersistStateInterval="100"
+  # logrotate empties the file in place (copytruncate).
+  reopenOnTruncate="on"
 )
 
 # Optional: parse raw file lines as JSON (if your rsyslog build supports it).

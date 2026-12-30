@@ -53,6 +53,7 @@ if [[ -n "${UTILITY_BINARY_PATH}" ]]; then
 	install -m 0755 "${UTILITY_BINARY_PATH}" "${package_root}/aurora-util"
 fi
 install -m 0644 deploy/aurora.service "${package_root}/deploy/aurora.service"
+install -m 0644 deploy/aurora.logrotate "${package_root}/deploy/aurora.logrotate"
 install -m 0644 deploy/aurora.env "${package_root}/config/aurora.env"
 install -m 0644 deploy/templates/aurora.env.example "${package_root}/config/aurora.env.example"
 install -m 0644 deploy/templates/rsyslog-aurora.conf.example "${package_root}/deploy/templates/rsyslog-aurora.conf.example"
