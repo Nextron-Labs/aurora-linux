@@ -45,7 +45,7 @@ sudo ./scripts/install-service.sh --aurora-binary ./aurora --aurora-util-binary 
 The script:
 
 1. installs the dependencies: systemd, cron, logrotate, curl, tar, CA certificates
-2. copies Aurora, `aurora-util`, the IOC files and the templates to `/opt/aurora-linux`
+2. copies Aurora, `aurora-util`, the IOC files and the templates to `/opt/aurora-linux`, but keeps IOC files you have changed (the new versions go to `<name>.new`)
 3. writes the config to `/opt/aurora-linux/config/aurora.env`, but keeps an existing one (the new defaults go to `aurora.env.new`)
 4. installs the [log rotation](#log-rotation) to `/etc/logrotate.d/aurora-linux`, but keeps an existing file you have changed
 5. installs the Sigma rules to `/opt/aurora-linux/sigma-rules/rules/linux`: from `--rules-source` if given, otherwise the latest SigmaHQ release. If that download is skipped or fails, it keeps the rules already installed or installs the ones bundled with the package

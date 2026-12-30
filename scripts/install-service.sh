@@ -177,6 +177,30 @@ install_deps() {
 	esac
 }
 
+# install_iocs installs an IOC file, but keeps one the user has changed and
+# puts the new version next to it as <name>.new. <name>.sha256 holds the
+# checksum of the version installed last: it tells a changed file from an
+# unchanged one of an older release, which is replaced.
+install_iocs() {
+	local source="$1" target="$2" installed="" current=""
+
+	if [[ -f "${target}.sha256" ]]; then
+		installed="$(<"${target}.sha256")"
+	fi
+	if [[ -f "${target}" ]]; then
+		current="$(sha256sum <"${target}")"
+	fi
+	if [[ -f "${target}" && "${current}" != "${installed}" ]] && ! cmp -s "${source}" "${target}"; then
+		install -m 0644 "${source}" "${target}.new"
+		warn "kept existing ${target}, which differs from the version installed before; wrote the new version to $(basename "${target}").new"
+	else
+		install -m 0644 "${source}" "${target}"
+		rm -f "${target}.new"
+	fi
+	sha256sum <"${source}" >"${target}.sha256"
+	chmod 0644 "${target}.sha256"
+}
+
 install_files() {
 	[[ -f "${AURORA_BINARY}" ]] || die "aurora binary not found at ${AURORA_BINARY}"
 	[[ -f "${SERVICE_SOURCE}" ]] || die "service template not found at ${SERVICE_SOURCE}"
@@ -221,12 +245,12 @@ install_files() {
 	install -m 0755 "${SOURCE_ROOT}/scripts/install-service.sh" "${INSTALL_ROOT}/scripts/install-service.sh"
 	install -m 0755 "${SOURCE_ROOT}/scripts/install-maintenance-cron.sh" "${INSTALL_ROOT}/scripts/install-maintenance-cron.sh"
 	if [[ -f "${FILENAME_IOC_SOURCE}" ]]; then
-		install -m 0644 "${FILENAME_IOC_SOURCE}" "${INSTALL_ROOT}/resources/iocs/filename-iocs.txt"
+		install_iocs "${FILENAME_IOC_SOURCE}" "${INSTALL_ROOT}/resources/iocs/filename-iocs.txt"
 	else
 		warn "filename IOCs not found at ${FILENAME_IOC_SOURCE}; filename IOC matching may be disabled"
 	fi
 	if [[ -f "${C2_IOC_SOURCE}" ]]; then
-		install -m 0644 "${C2_IOC_SOURCE}" "${INSTALL_ROOT}/resources/iocs/c2-iocs.txt"
+		install_iocs "${C2_IOC_SOURCE}" "${INSTALL_ROOT}/resources/iocs/c2-iocs.txt"
 	else
 		warn "C2 IOCs not found at ${C2_IOC_SOURCE}; C2 IOC matching may be disabled"
 	fi
