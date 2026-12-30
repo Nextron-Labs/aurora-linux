@@ -34,6 +34,7 @@ type yamlConfig struct {
 	StatsInterval        *int     `yaml:"stats-interval"`
 	SigmaNoCollapseWS    *bool    `yaml:"sigma-no-collapse-ws"`
 	PprofListen          *string  `yaml:"pprof-listen"`
+	PprofSocket          *string  `yaml:"pprof-socket"`
 	AuditMode            *string  `yaml:"audit-mode"`
 	AuditLogFiles        []string `yaml:"audit-log"`
 	StrictRules          *bool    `yaml:"strict-rules"`
@@ -153,6 +154,9 @@ func ApplyConfigFile(path string, params *Parameters) error {
 	}
 	if cfg.PprofListen != nil {
 		params.PprofListen = strings.TrimSpace(*cfg.PprofListen)
+	}
+	if cfg.PprofSocket != nil {
+		params.PprofSocket = strings.TrimSpace(*cfg.PprofSocket)
 	}
 
 	return nil

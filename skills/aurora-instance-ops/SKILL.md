@@ -78,7 +78,6 @@ Common `AURORA_EXTRA_ARGS` examples:
 - `--process-exclude /usr/bin/some-noisy-binary`
 - `--syslog-log /var/log/auth.log` (enables the SigmaHQ `linux/builtin` rules; repeatable) or `--syslog-journal`
 - `--tamper-protection enforce` (only after testing: it blocks other tracing eBPF tools such as bpftrace or Falco)
-- `--pprof-listen 127.0.0.1:6060` (only during troubleshooting)
 
 ## Noisy Detection Tuning Playbook
 
@@ -115,33 +114,34 @@ sudo journalctl -u aurora -n 80 --no-pager
 
 When Aurora shows sustained memory growth:
 
-1. Enable temporary pprof endpoint (loopback only):
-- Add to `AURORA_EXTRA_ARGS`: `--pprof-listen 127.0.0.1:6060`
-- Restart service.
+1. Look at the trend first: `cpu_pct`, `rss_bytes`, `heap_bytes`, `bpf_map_bytes` and `cgroup_bytes` in the statistics lines:
+```bash
+sudo journalctl -u aurora -o cat --no-pager | grep "Processing statistics"
+```
 
-2. Capture profiles:
+2. Capture profiles from the running service (no restart, no flags needed):
 ```bash
 sudo /opt/aurora-linux/aurora-util collect-profile \
-  --pprof-url http://127.0.0.1:6060 \
-  --output-dir /tmp/aurora-profiles \
+  --output-dir /var/tmp/aurora-profiles \
   --cpu-seconds 30 \
-  --heap \
   --allocs
 ```
 
-3. Wait under representative load, then capture again to compare growth.
+3. To compare growth under representative load, collect at intervals in the background. This also writes `aurora-stats-<timestamp>.csv` (CPU, memory, events over time) and `aurora-ebpf-<timestamp>.csv` (CPU time per eBPF program):
+```bash
+sudo systemd-run --unit aurora-profile /opt/aurora-linux/aurora-util collect-profile \
+  --interval 10m --duration 24h --output-dir /var/tmp/aurora-profiles
+```
 
 4. Analyze with Go pprof tools:
 ```bash
 # Files are named aurora-cpu-<N>s-<timestamp>.pprof, aurora-heap-<timestamp>.pprof, aurora-allocs-<timestamp>.pprof
-go tool pprof -top /tmp/aurora-profiles/aurora-heap-<timestamp>.pprof
-go tool pprof -top -base /tmp/aurora-profiles/aurora-heap-<earlier>.pprof /tmp/aurora-profiles/aurora-heap-<later>.pprof
-go tool pprof -http=:0 /tmp/aurora-profiles/aurora-heap-<later>.pprof
+go tool pprof -top /var/tmp/aurora-profiles/aurora-heap-<timestamp>.pprof
+go tool pprof -top -base /var/tmp/aurora-profiles/aurora-heap-<earlier>.pprof /var/tmp/aurora-profiles/aurora-heap-<later>.pprof
+go tool pprof -http=:0 /var/tmp/aurora-profiles/aurora-heap-<later>.pprof
 ```
 
 5. If one allocation path dominates growth, report function/package hotspots and recommend the smallest safe mitigation first (rule level tuning, throttle changes, temporary process exclude).
-
-6. Disable pprof after triage by removing `--pprof-listen` and restarting.
 
 ## Scheduled Maintenance
 
@@ -173,6 +173,8 @@ Expected artifacts:
   - Ensure at least one sink is set (`--logfile`, `--tcp-target`, or `--udp-target`).
 - Logfile startup failure:
   - Verify parent directory exists and permissions allow Aurora to open a regular file.
+- `collect-profile` can't connect:
+  - It needs root and a running Aurora that has the socket `/run/aurora-linux/pprof.sock` (missing with `--pprof-socket off`, or if Aurora doesn't run as a systemd service).
 - pprof bind error:
   - `--pprof-listen` must be loopback (`localhost`, `127.0.0.1`, or `::1`) and free port.
 - Tamper alerts (`alert_type=tamper`):

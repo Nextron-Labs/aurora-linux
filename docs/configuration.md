@@ -64,8 +64,9 @@ UDP has no delivery guarantee: a datagram that the receiver doesn't get is not c
 |---|---|---|
 | `--tamper-protection <mode>` | `detect` | `detect`, `enforce` (also block, needs BPF-LSM) or `off`. See [Anti-tamper](anti-tamper.md). |
 | `--low-prio` | off | Run with lower CPU priority (nice 10). |
-| `--stats-interval <s>` | `60` | Log processing statistics every n seconds. `0` turns it off. |
-| `--pprof-listen <host:port>` | off | Local pprof endpoint for profiling. Loopback addresses only. |
+| `--stats-interval <s>` | `60` | Log [processing statistics](#processing-statistics) every n seconds. `0` turns it off. |
+| `--pprof-socket <path>` | `pprof.sock` in the service's runtime directory (`/run/aurora-linux`), otherwise off | Unix socket for [profiling](installation.md#profiling), for root only. `off` turns it off. |
+| `--pprof-listen <host:port>` | off | The same on a TCP port, for every local user. Loopback addresses only. |
 | `-v, --verbose` | off | Debug logging. |
 | `--trace` | off | Log every observed event (very verbose). |
 
@@ -79,6 +80,17 @@ UDP has no delivery guarantee: a datagram that the receiver doesn't get is not c
 | `--ringbuf-size <pages>` | `2048` | Has no effect yet: the ring buffer sizes are fixed. Must be a power of two. |
 
 When its cgroup has a memory limit (the service's `MemoryMax=` or `MemoryHigh=`), Aurora sets a soft Go memory limit at 80% of it, so the garbage collector works harder before the kernel's OOM killer would stop the service. Set `GOMEMLIMIT` in the environment to choose the limit yourself.
+
+### Processing statistics
+
+The statistics line on standard error shows, besides the event and match counts, what Aurora itself uses:
+
+| Field | Meaning |
+|---|---|
+| `cpu_pct` | CPU use since the previous line, as a share of one core |
+| `rss_bytes`, `heap_bytes` | Memory of the process in RAM, and the part in Go's heap objects |
+| `bpf_map_bytes` | Memory of Aurora's eBPF maps in the kernel |
+| `cgroup_bytes` | Memory of the service as the kernel counts it for `MemoryMax=`, including eBPF maps and cached files |
 
 ## Config file
 

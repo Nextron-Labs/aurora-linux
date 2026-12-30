@@ -93,6 +93,11 @@ type Parameters struct {
 	// Empty disables runtime profiling endpoints.
 	PprofListen string
 
+	// PprofSocket is the Unix socket for profiling, which only root and
+	// Aurora's own user can use. Empty: pprof.sock in the runtime directory
+	// systemd gives the service, none without one. "off" disables it.
+	PprofSocket string
+
 	// SyslogFiles lists syslog-style log files to tail (optional input for the
 	// Sigma linux syslog/auth/sshd/cron/... rules). Empty = disabled.
 	SyslogFiles []string

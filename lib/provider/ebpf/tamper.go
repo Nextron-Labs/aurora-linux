@@ -421,13 +421,12 @@ func attachTracepoints(spec *ebpf.CollectionSpec, coll *ebpf.Collection) ([]link
 // OwnObjects returns the IDs of the programs, maps and links the sensor
 // created (so they can be protected like the listener's).
 func (s *TamperSensor) OwnObjects() BPFObjectIDs {
-	var ids BPFObjectIDs
-	for _, c := range []*ebpf.Collection{s.mon, s.lsm} {
-		ids.addCollection(c)
-	}
-	ids.addLinks(s.monLinks...)
-	ids.addLinks(s.lsmLinks...)
-	return ids
+	var set objectSet
+	set.addCollection(s.mon, "")
+	set.addCollection(s.lsm, "")
+	set.addLinks(s.monLinks...)
+	set.addLinks(s.lsmLinks...)
+	return set.ids()
 }
 
 // ProtectObjects registers Aurora's BPF objects: any other process obtaining
