@@ -89,12 +89,16 @@ var (
 	userPassFlagPattern = regexp.MustCompile(`(` + space + `(?:-u|--user|-U|--proxy-user)(?:\s+|=))([^\s:%]+[:%])(\S+)`)
 	// date -u +%H:%M:%S has the same form, but is a time format.
 	dateFormatPattern = regexp.MustCompile(`-u\s+[\\"']*\+[\\"']*%`)
-	// AWS_SECRET_ACCESS_KEY=..., GITHUB_TOKEN=..., DB_PASSWORD=...
-	envSecretPattern = regexp.MustCompile(`\b([A-Za-z0-9_]*(?i:secret|token|passw(?:or)?d|api_?key|access_?key|private_?key|credential)[A-Za-z0-9_]*=)(` + secretValue + `)`)
+	// AWS_SECRET_ACCESS_KEY=..., GITHUB_TOKEN=..., DB_PASSWORD=..., SSHPASS=...
+	envSecretPattern = regexp.MustCompile(`\b([A-Za-z0-9_]*(?i:secret|token|passw(?:or)?d|sshpass|api_?key|access_?key|private_?key|credential)[A-Za-z0-9_]*=)(` + secretValue + `)`)
 	// mysql -pSECRET, mysqldump --password... (attached short option)
 	attachedPasswordPattern = regexp.MustCompile(`(?i)(` + wordStart + `(?:mysql\w*|mariadb\w*)\b.*?\s-p)([^\s"'` + "`" + `]\S*)`)
-	// sshpass -p SECRET, redis-cli -a SECRET
-	toolPasswordPattern = regexp.MustCompile(`(?i)(` + wordStart + `(?:sshpass\s+-p|redis-cli\b.*?\s-a)\s+)(\S+)`)
+	// redis-cli -a SECRET
+	toolPasswordPattern = regexp.MustCompile(`(?i)(` + wordStart + `redis-cli\b.*?\s-a\s+)(\S+)`)
+	// sshpass -pSECRET, sshpass -v -p SECRET. Only among sshpass's own options:
+	// behind the command it runs, -p is that command's (ssh -p 2222).
+	sshpassPattern = regexp.MustCompile(wordStart + `sshpass(?:\s+-[vhe]*(?:[vhe]|[fd]\s*\S+|P\s*(?:"[^"]*"|'[^']*'|\S+(?:\s+[^\s-]\S*)*?)))*` +
+		`\s+-[vhe]*p\s*("[^"]*"|'[^']*'|\S+)`)
 	// curl -b/--cookie "session=SECRET; id=SECRET", --oauth2-bearer SECRET.
 	// Flags are case-sensitive: -B takes no value. Cookies may hold several
 	// name=value pairs, unquoted in a command line Aurora joined from argv.
@@ -416,6 +420,7 @@ func redactSecrets(v string) string {
 	})
 	v = attachedPasswordPattern.ReplaceAllString(v, `$1[REDACTED]`)
 	v = toolPasswordPattern.ReplaceAllString(v, `$1[REDACTED]`)
+	v = replaceSecretValue(sshpassPattern, v)
 	if loc := curlPattern.FindStringIndex(v); loc != nil {
 		v = v[:loc[1]] + curlSecretFlagPattern.ReplaceAllString(v[loc[1]:], `$1[REDACTED]`)
 	}
@@ -467,7 +472,6 @@ var (
 	secretFlagOnlyPattern = regexp.MustCompile(`(?i)^--?(?:` + secretWord + `)$`)
 	// options whose *next* argument is a credential for well-known tools
 	nextArgSecretFlags = map[string]map[string]bool{
-		"sshpass":   {"-p": true},
 		"redis-cli": {"-a": true},
 		"curl": {
 			"-u": true, "--user": true, "--proxy-user": true,
@@ -485,9 +489,17 @@ func redactArgv(f map[string]string) {
 	if i := strings.LastIndexByte(tool, '/'); i >= 0 {
 		tool = tool[i+1:]
 	}
+	var sshpassArg, sshpassMasked string
+	if tool == "sshpass" {
+		sshpassArg, sshpassMasked = sshpassPassword(f)
+	}
 	for k, v := range f {
 		m := argIndexPattern.FindStringSubmatch(k)
 		if m == nil {
+			continue
+		}
+		if k == sshpassArg {
+			f[k] = sshpassMasked
 			continue
 		}
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
@@ -511,6 +523,36 @@ func redactArgv(f map[string]string) {
 			}
 		}
 		f[k] = redactSecrets(v)
+	}
+}
+
+// sshpassPassword returns the argument of an sshpass call that holds the
+// password, and that argument with the password masked. Like sshpass, it stops
+// at the command to run, whose own -p is something else. Empty if there is none.
+func sshpassPassword(f map[string]string) (arg, masked string) {
+	for n := 1; ; n++ {
+		arg = "a" + strconv.Itoa(n)
+		v := f[arg]
+		if len(v) < 2 || v[0] != '-' {
+			return "", ""
+		}
+		opt := strings.IndexAny(v, "pPfd") // the options that take a value
+		if opt < 0 {
+			continue
+		}
+		attached := opt+1 < len(v)
+		switch {
+		case v[opt] == 'p' && attached:
+			return arg, v[:opt+1] + "[REDACTED]"
+		case v[opt] == 'p':
+			arg = "a" + strconv.Itoa(n+1)
+			if _, ok := f[arg]; !ok {
+				return "", ""
+			}
+			return arg, "[REDACTED]"
+		case !attached:
+			n++ // the next argument is the option's value
+		}
 	}
 }
 
