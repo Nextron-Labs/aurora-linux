@@ -1,0 +1,15 @@
+# Rotates Aurora's alert log and the log of its maintenance job.
+# scripts/install-service.sh installs this file as /etc/logrotate.d/aurora-linux
+# and keeps your changes when it runs again. If AURORA_LOG_FILE is in another
+# folder, change the path here too.
+/var/log/aurora-linux/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    # Aurora keeps its log file open and doesn't reopen it, so the file has to
+    # be copied and emptied, not renamed.
+    copytruncate
+}

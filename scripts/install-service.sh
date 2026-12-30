@@ -8,6 +8,8 @@ INSTALL_ROOT="/opt/aurora-linux"
 AURORA_BINARY="${SOURCE_ROOT}/aurora"
 AURORA_UTIL_BINARY="${SOURCE_ROOT}/aurora-util"
 SERVICE_SOURCE="${SOURCE_ROOT}/deploy/aurora.service"
+LOGROTATE_SOURCE="${SOURCE_ROOT}/deploy/aurora.logrotate"
+LOGROTATE_TARGET="/etc/logrotate.d/aurora-linux"
 ENV_SOURCE="${SOURCE_ROOT}/deploy/aurora.env"
 ENV_TEMPLATE_SOURCE="${SOURCE_ROOT}/deploy/templates/aurora.env.example"
 RSYSLOG_TEMPLATE_SOURCE="${SOURCE_ROOT}/deploy/templates/rsyslog-aurora.conf.example"
@@ -152,22 +154,22 @@ install_deps() {
 	debian)
 		log "installing dependencies via apt"
 		apt-get update
-		apt-get install -y ca-certificates curl tar systemd cron
+		apt-get install -y ca-certificates curl tar systemd cron logrotate
 		;;
 	redhat)
 		if command -v dnf >/dev/null 2>&1; then
 			log "installing dependencies via dnf"
-			dnf install -y ca-certificates curl tar systemd cronie
+			dnf install -y ca-certificates curl tar systemd cronie logrotate
 		elif command -v yum >/dev/null 2>&1; then
 			log "installing dependencies via yum"
-			yum install -y ca-certificates curl tar systemd cronie
+			yum install -y ca-certificates curl tar systemd cronie logrotate
 		else
 			die "neither dnf nor yum found"
 		fi
 		;;
 	arch)
 		log "installing dependencies via pacman"
-		pacman -Sy --noconfirm ca-certificates curl tar systemd cronie
+		pacman -Sy --noconfirm ca-certificates curl tar systemd cronie logrotate
 		;;
 	*)
 		die "unsupported os family ${os_family}"
@@ -230,6 +232,29 @@ install_files() {
 	fi
 
 	install -m 0644 "${INSTALL_ROOT}/deploy/aurora.service" "/etc/systemd/system/aurora.service"
+}
+
+# install_logrotate sets up the rotation of /var/log/aurora-linux. Without it
+# the alert log grows until the disk is full.
+install_logrotate() {
+	if [[ ! -f "${LOGROTATE_SOURCE}" ]]; then
+		warn "logrotate config not found at ${LOGROTATE_SOURCE}; /var/log/aurora-linux is not rotated"
+		return
+	fi
+	install -m 0644 "${LOGROTATE_SOURCE}" "${INSTALL_ROOT}/deploy/aurora.logrotate"
+
+	if [[ -f "${LOGROTATE_TARGET}" ]] && ! cmp -s "${LOGROTATE_SOURCE}" "${LOGROTATE_TARGET}"; then
+		warn "kept existing ${LOGROTATE_TARGET}; the default is ${INSTALL_ROOT}/deploy/aurora.logrotate"
+	else
+		mkdir -p "$(dirname "${LOGROTATE_TARGET}")"
+		install -m 0644 "${LOGROTATE_SOURCE}" "${LOGROTATE_TARGET}"
+	fi
+
+	if ! command -v logrotate >/dev/null 2>&1; then
+		warn "logrotate is not installed; until it is, /var/log/aurora-linux is not rotated"
+	elif [[ ! -e /etc/cron.daily/logrotate ]] && ! systemctl is-enabled --quiet logrotate.timer 2>/dev/null; then
+		warn "nothing runs logrotate on this host; enable it with: systemctl enable --now logrotate.timer"
+	fi
 }
 
 sync_local_rules() {
@@ -329,6 +354,7 @@ main() {
 
 	install_deps "${os_family}"
 	install_files
+	install_logrotate
 
 	install_rules
 
@@ -337,6 +363,7 @@ main() {
 	log "installation complete"
 	log "service unit: /etc/systemd/system/aurora.service"
 	log "runtime config: ${INSTALL_ROOT}/config/aurora.env"
+	log "log rotation: ${LOGROTATE_TARGET}"
 	log "maintenance helper: ${INSTALL_ROOT}/scripts/install-maintenance-cron.sh"
 }
 

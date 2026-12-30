@@ -15,7 +15,7 @@ A package contains:
 
 - the `aurora` and `aurora-util` binaries
 - the bundled IOC files (`resources/iocs/`)
-- the systemd unit, the default config and templates
+- the systemd unit, the logrotate config, the default config and templates
 - the install scripts
 - the SigmaHQ Linux rules of the latest SigmaHQ release (`sigma-rules/rules/linux`, SigmaHQ's own layout), with the Linux rules from `rules-emerging-threats` in `sigma-rules/rules/linux/emerging-threats`
 
@@ -44,11 +44,12 @@ sudo ./scripts/install-service.sh --aurora-binary ./aurora --aurora-util-binary 
 
 The script:
 
-1. installs the dependencies: systemd, cron, curl, tar, CA certificates
+1. installs the dependencies: systemd, cron, logrotate, curl, tar, CA certificates
 2. copies Aurora, `aurora-util`, the IOC files and the templates to `/opt/aurora-linux`
 3. writes the config to `/opt/aurora-linux/config/aurora.env`, but keeps an existing one (the new defaults go to `aurora.env.new`)
-4. installs the Sigma rules to `/opt/aurora-linux/sigma-rules/rules/linux`: from `--rules-source` if given, otherwise the latest SigmaHQ release. If that download is skipped or fails, it keeps the rules already installed or installs the ones bundled with the package
-5. installs `/etc/systemd/system/aurora.service`, then enables and starts it
+4. installs the [log rotation](#log-rotation) to `/etc/logrotate.d/aurora-linux`, but keeps an existing file you have changed
+5. installs the Sigma rules to `/opt/aurora-linux/sigma-rules/rules/linux`: from `--rules-source` if given, otherwise the latest SigmaHQ release. If that download is skipped or fails, it keeps the rules already installed or installs the ones bundled with the package
+6. installs `/etc/systemd/system/aurora.service`, then enables and starts it
 
 | Option | Effect |
 |---|---|
@@ -79,6 +80,17 @@ The file is readable by every user (mode 0644). If you put a `GITHUB_TOKEN` into
 
 Templates for log forwarding (rsyslog) and cron are installed under `/opt/aurora-linux/deploy/templates/`.
 
+### Log rotation
+
+logrotate rotates the logs in `/var/log/aurora-linux` once a day and keeps 14 old files, all but the newest compressed. To change that, edit `/etc/logrotate.d/aurora-linux`.
+
+- If you set `AURORA_LOG_FILE` to a file in another folder, change the path in `/etc/logrotate.d/aurora-linux` too.
+- Aurora keeps its log file open, so logrotate copies the file and then empties it (`copytruncate`). Without `copytruncate`, Aurora would go on writing to the renamed file. An alert written between the copy and the emptying is missing from the file. Standard output, and so the journal, still has it, as do TCP and UDP targets.
+- A log shipper must notice that the file was emptied. rsyslog needs `reopenOnTruncate="on"`, which the template sets.
+- `aurora-util upgrade-aurora` doesn't install the rotation. On a host installed with v0.5.0 or older, copy `deploy/aurora.logrotate` from the new package to `/etc/logrotate.d/aurora-linux`.
+
+To test it: `sudo logrotate --force /etc/logrotate.d/aurora-linux`
+
 ### Manual setup
 
 If you don't want to use the script, from a source checkout:
@@ -90,6 +102,7 @@ sudo cp -r resources/iocs /opt/aurora-linux/resources/
 sudo cp deploy/aurora.env /opt/aurora-linux/config/aurora.env
 sudo /opt/aurora-linux/aurora-util update-signatures
 sudo cp deploy/aurora.service /etc/systemd/system/
+sudo cp deploy/aurora.logrotate /etc/logrotate.d/aurora-linux
 sudo systemctl daemon-reload
 sudo systemctl enable --now aurora
 ```

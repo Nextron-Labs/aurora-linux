@@ -97,6 +97,7 @@ aurora-linux/
 ├── deploy/
 │   ├── aurora.service           systemd unit file
 │   ├── aurora.env               default runtime env vars
+│   ├── aurora.logrotate         log rotation, installed to /etc/logrotate.d
 │   └── templates/               example env/rsyslog/cron templates
 ├── scripts/
 │   ├── build-package.sh         release package assembly
