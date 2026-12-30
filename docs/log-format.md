@@ -345,7 +345,7 @@ The event decides which fields name the process, because Sigma rules expect the 
 | `ptrace`, `process-memory-read`, `process-memory-write`, `fd-theft` | Actor fields |
 | `scheduling` | Actor fields, `changed` |
 | `control-file-write` | Actor fields, `path` |
-| `bpf-management` | Actor fields, `bpf_cmd`, `bpf_object_id` |
+| `bpf-management` | Actor fields, `bpf_cmd`, `bpf_object_id`. With the [tracepoint fallback](detection.md#kernel-support), the ID is missing if the call doesn't name one. |
 | `bpf-program-load` | Actor fields, `bpf_cmd`, `bpf_prog_type`, `bpf_prog_id`, `bpf_prog_name`. Without the last two if the load was blocked or Aurora uses the [tracepoint fallback](detection.md#kernel-support). |
 | `bpf-program-attach` | Actor fields, `bpf_cmd` |
 | `foreign-bpf-tracing`, `foreign-bpf-dangerous` | `bpf_prog_id`, `bpf_prog_name`, `bpf_prog_type`, `bpf_prog_tag`, `bpf_loaded_by_uid`, `bpf_loaded_at` (UTC), `bpf_dangerous_helpers` (dangerous only) |

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/cilium/ebpf"
@@ -21,6 +22,20 @@ func (ids *BPFObjectIDs) Merge(o BPFObjectIDs) {
 	ids.Programs = append(ids.Programs, o.Programs...)
 	ids.Maps = append(ids.Maps, o.Maps...)
 	ids.Links = append(ids.Links, o.Links...)
+}
+
+// named reports whether a BPF_*_GET_FD_BY_ID command with this ID is about one
+// of these objects. Programs, maps and links are numbered separately.
+func (ids *BPFObjectIDs) named(cmd, id uint32) bool {
+	switch cmd {
+	case 13: // BPF_PROG_GET_FD_BY_ID
+		return slices.Contains(ids.Programs, id)
+	case 14: // BPF_MAP_GET_FD_BY_ID
+		return slices.Contains(ids.Maps, id)
+	case 30: // BPF_LINK_GET_FD_BY_ID
+		return slices.Contains(ids.Links, id)
+	}
+	return false
 }
 
 func (ids *BPFObjectIDs) addProgram(p *ebpf.Program) {

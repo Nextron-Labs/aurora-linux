@@ -160,17 +160,19 @@ func TestLiveTamperBPFActors(t *testing.T) {
 	const none = ""
 	cases := []struct {
 		role            string
-		hooks, fallback string // kind of alert expected
+		hooks, fallback string // kind and level of the alert expected
 	}{
 		{"refused-load", none, none},
 		{"refused-attach", none, none},
 		{"refused-link", none, none},
-		{"probe", none, "bpf-program-load"}, // the fallback can't see the program
-		{"load", "bpf-program-load", "bpf-program-load"},
-		{"get-then-load", "bpf-program-load", "bpf-management"},
-		{"get", none, "bpf-management"},
-		{"attach", "bpf-program-attach", "bpf-program-load"},
-		{"own-link", "bpf-management", "bpf-management"},
+		{"probe", none, "bpf-program-load high"}, // the fallback can't see the program
+		{"load", "bpf-program-load high", "bpf-program-load high"},
+		{"get-then-load", "bpf-program-load high", "bpf-management medium"},
+		{"get", none, "bpf-management medium"}, // nor whose object it is
+		{"get-pinned", none, "bpf-management medium"},
+		{"attach", "bpf-program-attach high", "bpf-program-load high"},
+		{"own-link", "bpf-management critical", "bpf-management critical"},
+		{"foreign-then-own-link", "bpf-management critical", "bpf-management critical"},
 	}
 	run := func(name string, start func(*TamperSensor) error, want func(i int) string) {
 		t.Run(name, func(t *testing.T) {
@@ -199,8 +201,8 @@ func TestLiveTamperBPFActors(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				pid := a.Fields["actor_pid"]
-				kinds[pid] = append(kinds[pid], a.Kind)
-				t.Log(a.Message)
+				kinds[pid] = append(kinds[pid], a.Kind+" "+a.Severity)
+				t.Logf("%s: %s (object %s)", a.Severity, a.Message, a.Fields["bpf_object_id"])
 			})
 			pids := make([]int, len(cases))
 			for i, c := range cases {
@@ -267,7 +269,10 @@ func bpfActor(arg string) {
 		if _, err := link.NewFromID(link.ID(id)); !errors.Is(err, os.ErrPermission) {
 			fail("link as nobody: %v, want EPERM", err)
 		}
-	case "own-link":
+	case "own-link", "foreign-then-own-link":
+		if role == "foreign-then-own-link" {
+			_, _ = ebpf.LoadPinnedMap("/sys/fs/bpf/aurora-test-no-such-pin", nil)
+		}
 		if _, err := link.NewFromID(link.ID(id)); err != nil {
 			fail("link: %v", err)
 		}
@@ -282,6 +287,11 @@ func bpfActor(arg string) {
 		}
 		if role == "get-then-load" {
 			load(watcher)
+		}
+	case "get-pinned":
+		// That it fails doesn't matter: the fallback sees the call, not its result.
+		if _, err := ebpf.LoadPinnedMap("/sys/fs/bpf/aurora-test-no-such-pin", nil); err == nil {
+			fail("the pin exists")
 		}
 	case "attach":
 		l, err := link.AttachRawTracepoint(link.RawTracepointOptions{Name: "sched_process_exit", Program: load(watcher)})
