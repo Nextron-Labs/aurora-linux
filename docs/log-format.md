@@ -2,7 +2,7 @@
 
 This is the specification of Aurora's alerts: the fields of every alert type, their meaning and how each output writes them. The JSON layout is also available as a JSON Schema: [alert-schema.json](alert-schema.json).
 
-It applies to v0.5.0 and later. v0.4.0 has `sigma_tags`, a copy of `rule_tags`, lacks `event_id` and `event_source` in Sigma alerts, and sends syslog alerts with facility 0 (kernel). Versions before v0.4.0 have `sigma_rule` and `sigma_title` instead of `rule_id` and `rule_title`, and lack `alert_id`, the `agent_*` fields and `sigma_match_selections`.
+It applies to v0.5.1 and later. v0.5.0 lacks `CommandLine`, `ParentImage` and `ParentCommandLine` in alerts on file creations, network connections and BPF program loading, `file_type`, and `bpf_prog_id`, `bpf_prog_name` and `bpf_object_id` in some tamper alerts. v0.4.0 also has `sigma_tags`, a copy of `rule_tags`, lacks `event_id` and `event_source` in Sigma alerts, and sends syslog alerts with facility 0 (kernel). Versions before v0.4.0 have `sigma_rule` and `sigma_title` instead of `rule_id` and `rule_title`, and lack `alert_id`, the `agent_*` fields and `sigma_match_selections`.
 
 - [Examples](#examples)
 - [General rules](#general-rules)
@@ -32,7 +32,7 @@ The examples are wrapped for reading. Aurora writes each alert on one line.
   "alert_id": "04e81d8d-51dc-4369-a3ee-1ddcfeec2dfe",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.5.0",
+  "agent_version": "0.5.1",
   "rule_id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "rule_title": "Decode Base64 Encoded Text",
   "rule_level": "low",
@@ -79,7 +79,7 @@ Most `rule_*` fields are left out here and in the next example.
   "alert_id": "9bcca999-f571-4954-94d6-25873355e660",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.5.0",
+  "agent_version": "0.5.1",
   "rule_id": "f7158a64-6204-4d6d-868a-6e6378b467e0",
   "rule_title": "Suspicious C2 Activities",
   "rule_level": "medium",
@@ -122,7 +122,7 @@ Most `rule_*` fields are left out here and in the next example.
   "alert_id": "8a197457-8492-47fe-9128-7d4ff5516c17",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.5.0",
+  "agent_version": "0.5.1",
   "rule_id": "e76b413a-83d0-4b94-8e4c-85db4a5b8bdc",
   "rule_title": "Suspicious OpenSSH Daemon Error",
   "rule_level": "medium",
@@ -151,7 +151,7 @@ Most `rule_*` fields are left out here and in the next example.
   "alert_id": "f70a8b74-4e2d-4cf5-a77e-a350e02d2612",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.5.0",
+  "agent_version": "0.5.1",
   "ioc_type": "c2",
   "ioc_field": "DestinationIp",
   "ioc_value": "203.0.113.7",
@@ -191,7 +191,7 @@ Most `rule_*` fields are left out here and in the next example.
   "alert_id": "df584e41-fccc-422d-b6f1-9863077501d7",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.5.0",
+  "agent_version": "0.5.1",
   "tamper_kind": "signal",
   "tamper_severity": "critical",
   "signal": "SIGINT",

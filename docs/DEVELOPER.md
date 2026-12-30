@@ -831,12 +831,12 @@ Implemented and covered by tests: the providers, enrichment, the Sigma and
 IOC consumers, logsource routing, the auditd-compatible records, syslog input,
 anti-tamper, output sinks, config file support, and the install and
 maintenance tooling. The open items below were checked against the code on
-`master` for v0.5.0.
+`master` for v0.5.1.
 
 ### Verification
 
 - Not yet verified: most kernels from 5.8 to 5.16, arm64 distribution kernels
-  from 6.0 on, and long-running operation. Tested so far: Ubuntu 20.04 with
+  from 6.0 on, and runs of more than 24 hours. Tested so far: Ubuntu 20.04 with
   the 5.11, 5.13 and 5.15 HWE kernels (work), with the 5.8 HWE and 5.10 OEM
   kernels (no BTF, exit at startup), Ubuntu 22.04 arm64 5.15 in QEMU
   (syscall-tracepoint fallback), Debian 12 x86-64 6.1 in QEMU and Docker
