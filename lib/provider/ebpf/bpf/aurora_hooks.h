@@ -11,6 +11,7 @@
 
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
+#include "aurora_task.h"
 
 #define TASK_COMM_LEN 16
 #define HOOK_PATH     512
@@ -121,19 +122,6 @@ static __always_inline int is_self(void)
 {
 	__u32 pid = bpf_get_current_pid_tgid() >> 32;
 	return bpf_map_lookup_elem(&self_pids, &pid) != NULL;
-}
-
-// leader_exec_id reads task->self_exec_id at its real width (u32 before 5.9).
-static __always_inline __u64 leader_exec_id(struct task_struct *leader)
-{
-	if (bpf_core_field_size(leader->self_exec_id) == 4) {
-		__u32 v = 0;
-		BPF_CORE_READ_INTO(&v, leader, self_exec_id);
-		return v;
-	}
-	__u64 v = 0;
-	BPF_CORE_READ_INTO(&v, leader, self_exec_id);
-	return v;
 }
 
 static __always_inline struct hook_event *begin(__u32 op)

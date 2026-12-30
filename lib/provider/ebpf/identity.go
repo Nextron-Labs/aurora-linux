@@ -41,6 +41,17 @@ func (ic *identityCache) put(pid uint32, id procIdentity) {
 	}
 }
 
+// program returns the exe cached for exactly this exec of the process, or "".
+func (ic *identityCache) program(pid uint32, startNs, execID uint64) string {
+	if ic == nil || ic.c == nil || startNs == 0 {
+		return ""
+	}
+	if id, ok := ic.c.Get(pid); ok && id.startNs == startNs && id.execID == execID {
+		return id.exe
+	}
+	return ""
+}
+
 // resolve returns exe and auid of the process (pid, startNs, execID). A
 // cached identity is only used if the start time matches and, when both are
 // known, the exec generation too (a re-exec keeps pid and start time).

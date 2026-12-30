@@ -16,6 +16,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 	"github.com/Nextron-Labs/aurora-linux/lib/provider"
 	ciliumebpf "github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/btf"
@@ -34,6 +35,9 @@ var fileObjects = map[string]func() (*ciliumebpf.CollectionSpec, error){
 func TestFileEventLayoutMatchesBTF(t *testing.T) {
 	fields := map[string]func(e *bpfFileEvent) uint64{
 		"timestamp_ns": func(e *bpfFileEvent) uint64 { return e.TimestampNs },
+		"start_ns":     func(e *bpfFileEvent) uint64 { return e.StartNs },
+		"exec_id":      func(e *bpfFileEvent) uint64 { return e.ExecID },
+		"ppid":         func(e *bpfFileEvent) uint64 { return uint64(e.Ppid) },
 		"pid":          func(e *bpfFileEvent) uint64 { return uint64(e.Pid) },
 		"uid":          func(e *bpfFileEvent) uint64 { return uint64(e.Uid) },
 		"dfd":          func(e *bpfFileEvent) uint64 { return uint64(uint32(e.Dfd)) },
@@ -349,6 +353,83 @@ func TestLiveFileCreate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLiveFileCreateNamesTheProcess lets hundreds of processes create a file
+// and exit at once. Every event must name its program, and every alert would
+// name its command line and parent.
+func TestLiveFileCreateNamesTheProcess(t *testing.T) {
+	if os.Getenv("AURORA_LIVE_FILE_TEST") != "1" {
+		t.Skip("set AURORA_LIVE_FILE_TEST=1 (root) to run")
+	}
+	t.Run("hook", func(t *testing.T) { testNamesTheProcess(t, true) })
+	t.Run("tracepoints", func(t *testing.T) { testNamesTheProcess(t, false) })
+}
+
+func testNamesTheProcess(t *testing.T, hook bool) {
+	const each = 250
+	l := newFileTestListener(t, hook)
+	corr, err := enrichment.NewCorrelator(4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.correlator = corr
+	l.enableExec = true
+	if err := l.initExec(); err != nil {
+		t.Fatal(err)
+	}
+	l.initExecExe()
+	if l.exeColl == nil {
+		t.Skip("needs the in-kernel exe path resolver (kernel 5.17+)")
+	}
+	type seen struct{ image, cmdline, parent string }
+	var mu sync.Mutex
+	events := map[string]seen{}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go l.SendEvents(func(e provider.Event) {
+		name := e.Value("TargetFilename").String
+		if filepath.Dir(name) != dir {
+			return
+		}
+		f := e.(provider.AlertFielder).AlertFields()
+		mu.Lock()
+		defer mu.Unlock()
+		events[filepath.Base(name)] = seen{e.Value("Image").String, f["CommandLine"], f["ParentImage"]}
+	})
+	defer l.Close()
+	time.Sleep(200 * time.Millisecond)
+
+	sh, err := filepath.EvalSymlinks("/bin/sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `i=0; while [ $i -lt ` + strconv.Itoa(each) + ` ]; do touch ` +
+		dir + `/exec$i; (echo x > ` + dir + `/fork$i); true x$i | cat > ` + dir + `/redirect$i; i=$((i+1)); done`
+	cmd := exec.Command(sh, "-c", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	time.Sleep(time.Second)
+
+	mu.Lock()
+	defer mu.Unlock()
+	bad := 0
+	for i := 0; i < each; i++ {
+		n := strconv.Itoa(i)
+		e, f, r := events["exec"+n], events["fork"+n], events["redirect"+n]
+		// The shell's child opens the file of a redirection before it execs.
+		okRedirect := r.image == sh && r.cmdline == sh+" -c "+script || filepath.Base(r.image) != filepath.Base(sh) && r.cmdline == "cat"
+		if filepath.Base(e.image) == filepath.Base(sh) || e.image == "" || e.cmdline != "touch "+dir+"/exec"+n || e.parent != sh ||
+			f.image != sh || f.cmdline != sh+" -c "+script || f.parent != sh || !okRedirect || r.parent != sh {
+			if bad++; bad <= 5 {
+				t.Errorf("%d:\n exec     %.200q\n fork     %.200q\n redirect %.200q", i, e, f, r)
+			}
+		}
+	}
+	t.Logf("%d of %d rounds incomplete", bad, each)
 }
 
 // TestLiveFileCreateOverhead reports the cost the monitor adds to opens of

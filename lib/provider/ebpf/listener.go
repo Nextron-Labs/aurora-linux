@@ -15,6 +15,7 @@ import (
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	log "github.com/sirupsen/logrus"
+	"golang.org/x/time/rate"
 )
 
 // Source strings recognized by AddSource.
@@ -89,7 +90,9 @@ type Listener struct {
 
 	// Correlation and caches
 	idents     *identityCache
+	procExes   *identityCache // what programOf read from /proc: exes only
 	correlator *enrichment.Correlator
+	waitBudget *rate.Limiter // of alerts, see execWait
 	userCache  *UserCache
 
 	// Bookkeeping
@@ -114,6 +117,8 @@ func NewListener(correlator *enrichment.Correlator) *Listener {
 	return &Listener{
 		correlator: correlator,
 		idents:     newIdentityCache(16384),
+		procExes:   newIdentityCache(4096),
+		waitBudget: newWaitBudget(),
 	}
 }
 
@@ -595,8 +600,11 @@ type bpfExecEvent struct {
 // bpfFileEvent mirrors struct file_event in bpf/file_event.h.
 type bpfFileEvent struct {
 	TimestampNs uint64
+	StartNs     uint64
+	ExecID      uint64
 	Pid         uint32
 	Uid         uint32
+	Ppid        uint32
 	Dfd         int32
 	OpenFlags   uint32
 	Flags       uint32 // fileFlag*
@@ -607,8 +615,11 @@ type bpfFileEvent struct {
 // bpfNetEvent mirrors struct net_event in bpf/aurora_net.h.
 type bpfNetEvent struct {
 	TimestampNs uint64
+	StartNs     uint64
+	ExecID      uint64
 	Pid         uint32
 	Uid         uint32
+	Ppid        uint32
 	LocalPort   uint16
 	RemotePort  uint16
 	LocalAddr   [16]byte
@@ -616,15 +627,20 @@ type bpfNetEvent struct {
 	Family      uint8
 	Initiated   uint8
 	Flags       uint8 // netFlag*
-	Pad         uint8
+	Pad         [5]uint8
 }
 
+// bpfBpfEvent mirrors struct bpf_event in bpf/bpf_monitor.c.
 type bpfBpfEvent struct {
 	TimestampNs uint64
+	StartNs     uint64
+	ExecID      uint64
 	Pid         uint32
 	Uid         uint32
+	Ppid        uint32
 	Cmd         uint32
 	ProgType    uint32
+	Pad         uint32
 	RetVal      int64
 	ProgName    [16]byte
 }
@@ -656,8 +672,8 @@ func (l *Listener) parseExecEventDetails(data []byte) (*ebpfEvent, *execDetails,
 	// process exiting or being replaced before userland looks); /proc and the
 	// exec'd name are fallbacks for kernels where the walk failed.
 	bpfFilename := boundedStr(raw.Filename[:], raw.FilenameLen)
-	image := l.kernelExePath(pid, raw.ExecID)
-	if image == "" {
+	image, execID := l.kernelExe(pid, raw.StartNs)
+	if image == "" || execID != raw.ExecID {
 		var err error
 		if image, err = readExeLink(pid); err != nil {
 			image = bpfFilename
@@ -734,6 +750,8 @@ func (l *Listener) parseExecEventDetails(data []byte) (*ebpfEvent, *execDetails,
 	// For the same reason, before the rules see the event: what the process
 	// does next is handled by other readers meanwhile.
 	l.idents.put(pid, procIdentity{startNs: raw.StartNs, execID: raw.ExecID, exe: image, auid: auditLoginUIDValue(loginUID)})
+	// Only now: programOf must find the program in one place or the other.
+	l.forgetKernelExe(pid, raw.StartNs, raw.ExecID)
 
 	evt := &ebpfEvent{
 		id: provider.EventIdentifier{
@@ -767,12 +785,12 @@ func (l *Listener) parseFileEvent(data []byte) (*ebpfEvent, error) {
 	uid := raw.Uid
 	targetFilename := fileTargetName(&raw, resolveFilename)
 
-	// Resolve Image
-	image := l.processImage(pid)
+	ts := l.ktimeToWall(raw.TimestampNs)
+	proc := l.processBehind(pid, raw.Ppid, raw.StartNs, raw.ExecID, raw.TimestampNs, ts)
 
 	username := l.userCache.Lookup(uid)
 
-	fields := buildFileFieldsMap(pid, uid, targetFilename, image, username, raw.OpenFlags)
+	fields := buildFileFieldsMap(pid, uid, targetFilename, proc.exe, username, raw.OpenFlags)
 
 	return &ebpfEvent{
 		id: provider.EventIdentifier{
@@ -781,8 +799,9 @@ func (l *Listener) parseFileEvent(data []byte) (*ebpfEvent, error) {
 		},
 		pid:    pid,
 		source: SourceFileCreate,
-		ts:     l.ktimeToWall(raw.TimestampNs),
+		ts:     ts,
 		fields: fields,
+		proc:   proc,
 	}, nil
 }
 
@@ -795,14 +814,18 @@ func (l *Listener) parseNetEvent(data []byte) (*ebpfEvent, error) {
 
 	conn := netConnFromRaw(&raw)
 
+	ts := l.ktimeToWall(raw.TimestampNs)
+
 	// Inbound connections seen only in softirq context carry no process.
 	var pid uint32
+	var ref *processRef
 	var proc *netProcess
 	if raw.Flags&netFlagNoProcess == 0 {
 		pid = raw.Pid
+		ref = l.processBehind(pid, raw.Ppid, raw.StartNs, raw.ExecID, raw.TimestampNs, ts)
 		proc = &netProcess{
 			pid:   pid,
-			image: l.processImage(pid),
+			image: ref.exe,
 			user:  l.userCache.Lookup(raw.Uid),
 		}
 	}
@@ -820,8 +843,9 @@ func (l *Listener) parseNetEvent(data []byte) (*ebpfEvent, error) {
 		},
 		pid:    pid,
 		source: SourceNetConnect,
-		ts:     l.ktimeToWall(raw.TimestampNs),
+		ts:     ts,
 		fields: fields,
+		proc:   ref,
 	}, nil
 }
 
@@ -835,13 +859,13 @@ func (l *Listener) parseBpfEvent(data []byte) (*ebpfEvent, error) {
 	pid := raw.Pid
 	uid := raw.Uid
 
-	// Resolve Image
-	image := l.processImage(pid)
+	ts := l.ktimeToWall(raw.TimestampNs)
+	proc := l.processBehind(pid, raw.Ppid, raw.StartNs, raw.ExecID, raw.TimestampNs, ts)
 
 	username := l.userCache.Lookup(uid)
 
 	fields := buildBpfFieldsMap(
-		pid, uid, image, username,
+		pid, uid, proc.exe, username,
 		raw.Cmd, raw.ProgType, raw.RetVal,
 		nullTermStr(raw.ProgName[:], len(raw.ProgName)),
 	)
@@ -853,8 +877,9 @@ func (l *Listener) parseBpfEvent(data []byte) (*ebpfEvent, error) {
 		},
 		pid:    pid,
 		source: SourceBpfEvent,
-		ts:     l.ktimeToWall(raw.TimestampNs),
+		ts:     ts,
 		fields: fields,
+		proc:   proc,
 	}, nil
 }
 

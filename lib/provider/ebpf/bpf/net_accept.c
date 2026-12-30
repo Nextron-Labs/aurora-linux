@@ -31,6 +31,7 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
+#include "aurora_task.h"
 #include "aurora_net.h"
 
 // net_report_accepted reports sk, a connection accept() hands to the current
@@ -57,6 +58,7 @@ static __always_inline int net_report_accepted(struct sock *sk)
 	evt->timestamp_ns = bpf_ktime_get_ns();
 	evt->pid = pid;
 	evt->uid = bpf_get_current_uid_gid() & 0xFFFFFFFF;
+	set_process_identity(evt);
 	evt->family = (__u8)family;
 	evt->initiated = 0;
 	evt->lport = BPF_CORE_READ(sk, __sk_common.skc_num); // host byte order

@@ -21,6 +21,7 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
+#include "aurora_task.h"
 #include "aurora_net.h"
 
 // TCP states relevant for connection detection
@@ -85,7 +86,9 @@ int trace_inet_sock_set_state(struct trace_event_raw_inet_sock_set_state *ctx) {
 	evt->timestamp_ns = bpf_ktime_get_ns();
 	evt->pid = pid;
 	evt->uid = uid;
-	if (!initiated)
+	if (initiated)
+		set_process_identity(evt);
+	else
 		evt->flags = NET_F_NO_PROCESS;
 	evt->family = (__u8)family;
 	// The tracepoint's s* fields are always the local end, d* the remote end.

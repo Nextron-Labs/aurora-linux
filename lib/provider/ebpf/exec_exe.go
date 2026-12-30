@@ -4,14 +4,17 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	log "github.com/sirupsen/logrus"
+
+	"github.com/Nextron-Labs/aurora-linux/lib/enrichment"
 )
 
 // execExeInfo mirrors struct exe_info in exec_exe.c.
 type execExeInfo struct {
-	ExecID uint64
-	Len    uint32
-	Pad    uint32
-	Path   [execExePathBytes]byte
+	StartNs uint64
+	ExecID  uint64
+	Len     uint32
+	Pad     uint32
+	Path    [execExePathBytes]byte
 }
 
 // initExecExe loads the optional in-kernel exe path resolver. Failure only
@@ -34,56 +37,97 @@ func (l *Listener) initExecExe() {
 	l.exeColl, l.exeLink = coll, lnk
 }
 
-// kernelExePath returns the image path the kernel resolved for this exec, or
-// "" if unknown. The entry is consumed.
-func (l *Listener) kernelExePath(pid uint32, execID uint64) string {
+// kernelExe returns the image path the kernel recorded at the last exec of the
+// process (pid, startNs), and that exec's ID. "" if unknown, or if the exec
+// reader has handled the exec (forgetKernelExe): the correlator then has it.
+func (l *Listener) kernelExe(pid uint32, startNs uint64) (image string, execID uint64) {
 	if l.exeColl == nil {
-		return ""
+		return "", 0
+	}
+	var info execExeInfo
+	if err := l.exeColl.Maps["exe_paths"].Lookup(pid, &info); err != nil || info.StartNs != startNs {
+		return "", 0
+	}
+	return boundedStr(info.Path[:], info.Len), info.ExecID
+}
+
+// forgetKernelExe drops the record of an exec that has been handled. If the
+// process has exec'd again meanwhile, the record is about that exec and stays.
+func (l *Listener) forgetKernelExe(pid uint32, startNs, execID uint64) {
+	if l.exeColl == nil {
+		return
 	}
 	m := l.exeColl.Maps["exe_paths"]
 	var info execExeInfo
-	if err := m.LookupAndDelete(pid, &info); err != nil {
-		return ""
+	if err := m.LookupAndDelete(pid, &info); err == nil && (info.StartNs != startNs || info.ExecID != execID) {
+		_ = m.Update(pid, &info, ebpf.UpdateNoExist)
 	}
-	if execID != 0 && info.ExecID != execID {
-		return ""
-	}
-	return boundedStr(info.Path[:], info.Len)
 }
 
-// peekKernelExePath returns the exe path recorded at the process's last exec
-// without consuming it ("" if unknown or already consumed by the exec
-// reader).
-// execID, when non-zero, must match the recorded exec generation.
-func (l *Listener) peekKernelExePath(pid uint32, execID uint64) string {
-	if l.exeColl == nil {
-		return ""
+// programOf returns the image of the program that the process (pid, startNs)
+// ran when its exec ID was execID, and the ID of the exec that started it. If
+// that program is no longer known, it is the one the process exec'd next: in
+// "cmd > file", the shell's child opens the file and then becomes cmd. queued
+// means that the event of that exec has not been handled yet.
+//
+// Short-lived processes are often gone from /proc by the time userland reads
+// an event, so /proc is asked only about processes Aurora did not see exec.
+func (l *Listener) programOf(pid, ppid uint32, startNs, execID uint64) (image string, exec uint64, queued bool) {
+	cached := func() *enrichment.ProcessInfo {
+		if l.correlator == nil {
+			return nil
+		}
+		// An older exec means that its reader is behind this event.
+		if info := l.correlator.Lookup(pid); info != nil && info.StartNs == startNs && info.ExecID >= execID && info.Image != "" {
+			return info
+		}
+		return nil
 	}
-	var info execExeInfo
-	if err := l.exeColl.Maps["exe_paths"].Lookup(pid, &info); err != nil {
-		return ""
+	if info := cached(); info != nil && info.ExecID == execID {
+		return info.Image, info.ExecID, false
 	}
-	if execID != 0 && info.ExecID != execID {
-		return ""
+	if image := l.procExes.program(pid, startNs, execID); image != "" {
+		return image, execID, false
 	}
-	return boundedStr(info.Path[:], info.Len)
-}
-
-// processImage returns the image of the process behind a non-exec event.
-// Short-lived processes (touch, curl, ...) are often gone from /proc by the
-// time userland reads the event, and their exec event may still be queued
-// in another reader; the in-kernel exec record covers that window.
-func (l *Listener) processImage(pid uint32) string {
-	if image, _ := readExeLink(pid); image != "" {
-		return image
+	if image, exec := l.kernelExe(pid, startNs); image != "" && exec >= execID {
+		return image, exec, true
 	}
-	if image := l.peekKernelExePath(pid, 0); image != "" {
-		return image
+	// Again: the exec reader may just have moved it from there to here.
+	if info := cached(); info != nil {
+		return info.Image, info.ExecID, false
 	}
-	if l.correlator != nil {
-		if info := l.correlator.Lookup(pid); info != nil {
-			return info.Image
+	forked := l.forkedFrom(ppid, startNs, execID)
+	if ticks, ok := readStartTicks(pid); ok && startMatches(ticks, startNs) {
+		if image, _ := readExeLink(pid); image != "" {
+			if forked != nil && forked.Image != image {
+				// It is in the middle of an exec: /proc names the new
+				// program before the kernel reports the exec.
+				return image, execID + 1, true
+			}
+			l.procExes.put(pid, procIdentity{startNs: startNs, execID: execID, exe: image})
+			return image, execID, false
 		}
 	}
-	return ""
+	if forked != nil {
+		return forked.Image, execID, false
+	}
+	return "", execID, false
+}
+
+// forkedFrom returns the cache entry of the parent ppid if a process that
+// started at startNs and has the exec ID execID still runs its parent's
+// program, as the subshell in "(echo x > file)" does: a child starts with its
+// parent's exec ID, and every exec raises it.
+func (l *Listener) forkedFrom(ppid uint32, startNs, execID uint64) *enrichment.ProcessInfo {
+	if l.correlator == nil || execID == 0 {
+		return nil
+	}
+	info := l.correlator.Lookup(ppid)
+	// The parent must not have exec'd since the fork. ExecNs doesn't count
+	// the time the host was suspended and startNs does, so on such a host a
+	// later exec can pass.
+	if info == nil || info.ExecID != execID || info.ExecNs > startNs {
+		return nil
+	}
+	return info
 }

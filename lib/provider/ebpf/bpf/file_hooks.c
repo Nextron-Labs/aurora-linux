@@ -42,6 +42,7 @@
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
 #include "aurora_path.h"
+#include "aurora_task.h"
 #include "file_event.h"
 
 SEC("fentry/security_file_open")
@@ -70,6 +71,7 @@ int BPF_PROG(file_create_hook, struct file *file)
 	e->timestamp_ns = bpf_ktime_get_ns();
 	e->pid = pid;
 	e->uid = (__u32)bpf_get_current_uid_gid();
+	set_process_identity(e);
 	e->dfd = 0;
 	e->open_flags = file->f_flags;
 	e->flags = FILE_F_KERNEL_PATH;

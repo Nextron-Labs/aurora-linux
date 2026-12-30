@@ -9,18 +9,27 @@ import (
 // netRecord lays out a struct net_event (bpf/aurora_net.h) at its C offsets,
 // which _Static_asserts in aurora_net.h pin to these values.
 func netRecord(pid, uid uint32, lport, rport uint16, laddr, raddr [16]byte, family, initiated, flags uint8) []byte {
-	b := make([]byte, 56)
+	b := make([]byte, 80)
 	binary.LittleEndian.PutUint64(b[0:], 1234567)
-	binary.LittleEndian.PutUint32(b[8:], pid)
-	binary.LittleEndian.PutUint32(b[12:], uid)
-	binary.LittleEndian.PutUint16(b[16:], lport)
-	binary.LittleEndian.PutUint16(b[18:], rport)
-	copy(b[20:36], laddr[:])
-	copy(b[36:52], raddr[:])
-	b[52] = family
-	b[53] = initiated
-	b[54] = flags
+	setIdentity(b, pid, uid, 0, 0, 0)
+	binary.LittleEndian.PutUint16(b[36:], lport)
+	binary.LittleEndian.PutUint16(b[38:], rport)
+	copy(b[40:56], laddr[:])
+	copy(b[56:72], raddr[:])
+	b[72] = family
+	b[73] = initiated
+	b[74] = flags
 	return b
+}
+
+// setIdentity fills the process fields that file, network and BPF events
+// share.
+func setIdentity(b []byte, pid, uid, ppid uint32, startNs, execID uint64) {
+	binary.LittleEndian.PutUint64(b[8:], startNs)
+	binary.LittleEndian.PutUint64(b[16:], execID)
+	binary.LittleEndian.PutUint32(b[24:], pid)
+	binary.LittleEndian.PutUint32(b[28:], uid)
+	binary.LittleEndian.PutUint32(b[32:], ppid)
 }
 
 func v4mapped(a, b, c, d byte) [16]byte {
@@ -28,22 +37,24 @@ func v4mapped(a, b, c, d byte) [16]byte {
 }
 
 func TestDecodeNetEventLayout(t *testing.T) {
-	if netEventSize != 56 {
-		t.Fatalf("netEventSize = %d, want 56 (sizeof struct net_event)", netEventSize)
+	if netEventSize != 80 {
+		t.Fatalf("netEventSize = %d, want 80 (sizeof struct net_event)", netEventSize)
 	}
 	laddr, raddr := v4mapped(192, 168, 1, 1), v4mapped(203, 0, 113, 5)
 	var e bpfNetEvent
-	if err := decodeNetEvent(netRecord(4242, 33, 22, 54321, laddr, raddr, 2, 0, netFlagNoProcess), &e); err != nil {
+	rec := netRecord(4242, 33, 22, 54321, laddr, raddr, 2, 0, netFlagNoProcess)
+	setIdentity(rec, 4242, 33, 4241, 777, 5)
+	if err := decodeNetEvent(rec, &e); err != nil {
 		t.Fatal(err)
 	}
 	want := bpfNetEvent{
-		TimestampNs: 1234567, Pid: 4242, Uid: 33, LocalPort: 22, RemotePort: 54321,
+		TimestampNs: 1234567, StartNs: 777, ExecID: 5, Pid: 4242, Uid: 33, Ppid: 4241, LocalPort: 22, RemotePort: 54321,
 		LocalAddr: laddr, RemoteAddr: raddr, Family: 2, Initiated: 0, Flags: netFlagNoProcess,
 	}
 	if e != want {
 		t.Errorf("decodeNetEvent() = %+v, want %+v", e, want)
 	}
-	if err := decodeNetEvent(make([]byte, 55), &e); err == nil {
+	if err := decodeNetEvent(make([]byte, 79), &e); err == nil {
 		t.Error("short net record accepted")
 	}
 }

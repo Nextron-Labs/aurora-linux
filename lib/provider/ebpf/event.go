@@ -25,9 +25,9 @@ type ebpfEvent struct {
 	ts     time.Time
 	fields enrichment.DataFieldsMap
 
-	// For alerts on auditd-shaped records only, see AlertFields.
-	auditRule string      // the file or exec watch that set the key, if one did
-	proc      *processRef // the process behind the record, nil if unknown
+	// For alerts only, see AlertFields.
+	auditRule string      // the file or exec watch that set an auditd-shaped record's key
+	proc      *processRef // the process behind an event other than an exec, nil if unknown
 }
 
 // ID returns the event identifier.

@@ -440,9 +440,11 @@ func (l *Listener) readHookEvents(callback func(event provider.Event)) {
 		}
 		proc.exe, proc.auid = l.idents.resolve(raw.Pid, raw.StartNs, raw.ExecID)
 		if proc.exe == "" {
-			// Exited before /proc was read and its exec event not handled
-			// yet: the kernel's record of that exec (same generation).
-			proc.exe = l.peekKernelExePath(raw.Pid, raw.ExecID)
+			// Exited before /proc was read, and its exec event was not
+			// handled yet or it never exec'd.
+			if image, execID, _ := l.programOf(raw.Pid, raw.Ppid, raw.StartNs, raw.ExecID); execID == raw.ExecID {
+				proc.exe = image
+			}
 		}
 		if raw.Op == hookOpMkdir || raw.Op == hookOpRename || raw.Op == hookOpSymlink {
 			// A new directory may lie on the way to a watched location.

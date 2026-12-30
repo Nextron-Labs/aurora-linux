@@ -66,6 +66,7 @@ aurora-linux/
 │   │   │   │   ├── audit_hooks.c, syscall_hooks.c  auditd records from LSM hooks / syscall entries
 │   │   │   │   ├── audit_monitor.c                 auditd records from syscall tracepoints (fallback)
 │   │   │   │   ├── tamper_hooks.c, tamper_monitor.c, tamper_lsm.c, whoami.c   anti-tamper
+│   │   │   │   ├── aurora_task.h                   start time, exec ID and parent of an event's process
 │   │   │   │   └── include/                        vendored libbpf headers
 │   │   │   ├── generate.go      //go:generate directives for bpf2go
 │   │   │   ├── bpf_stubs.go     Non-Linux stubs (build tag: !linux)
@@ -278,7 +279,7 @@ Internal: `ProcessId`, `ParentProcessId`, `CommandLineTruncated`.
 | Sigma Field       | Source                                            | DataFieldsMap Key   |
 |--------------------|--------------------------------------------------|---------------------|
 | `TargetFilename`   | Hook: path built in-kernel from `file->f_path` (`aurora_path.h`). Tracepoints: user filename + dfd, resolved via `/proc` | `"TargetFilename"`  |
-| `Image`            | `/proc/PID/exe` or correlator cache              | `"Image"`           |
+| `Image`            | `programOf` (see "Which program an event is about") | `"Image"`           |
 
 Internal: `User`, `ProcessId`, `FileFlags` (the open's `O_*` flags).
 
@@ -313,7 +314,7 @@ reported as `...` + the walked components.
 
 | Sigma Field          | Source                                     | DataFieldsMap Key       |
 |----------------------|--------------------------------------------|-------------------------|
-| `Image`              | `/proc/PID/exe` or correlator cache        | `"Image"`               |
+| `Image`              | `programOf`, as for file events            | `"Image"`               |
 | `DestinationIp`      | BPF `raddr` (outbound) / `laddr` (inbound) | `"DestinationIp"`       |
 | `DestinationPort`    | BPF `rport` (outbound) / `lport` (inbound) | `"DestinationPort"`     |
 | `Initiated`          | which hook reported the connection         | `"Initiated"`           |
@@ -499,7 +500,9 @@ Every package has tests. Notable ones:
   (`> new`, `> existing` once; `>>`, `> /dev/null`, reads, plain writes,
   `O_RDONLY|O_TRUNC`, `truncate(2)` none) and creates files through
   `openat`, `openat2`, `open`/`creat` (x86-64), a dfd, io_uring and a
-  short-lived child; `TestLiveFileCreateOverhead` logs the cost per open:
+  short-lived child; `TestLiveFileCreateNamesTheProcess` checks that the
+  events of hundreds of processes that exit at once name their program,
+  command line and parent; `TestLiveFileCreateOverhead` logs the cost per open:
   `AURORA_LIVE_FILE_TEST=1 go test ./lib/provider/ebpf -run TestLiveFileCreate -v`
   as root.
 - `TestLiveTamper` loads the real BPF programs:
@@ -733,12 +736,36 @@ parent entry only if the running parent has that start time or, once it has
 exited, if the entry is not younger than the child. The distributor does not
 fill in a parent that `parentOf` left out.
 
-Alerts on auditd-style records get `CommandLine`, `ParentImage`,
-`ParentCommandLine` and `audit_rule` through `provider.AlertFielder`, which the
-Sigma consumer calls after a match. They must not become event fields: the
-auditd rules' keyword lists search every field of a record. The exec event of a
-process can still be queued when its next event raises an alert, so the lookup
-waits up to 50 ms while the exec reader is behind the record.
+Alerts on all events but execs get `CommandLine`, `ParentImage` and
+`ParentCommandLine` (auditd-style records also `audit_rule`) through
+`provider.AlertFielder`, which `sigma.AlertEventFields` calls after a match of
+a rule or IOC. They must not become event fields: the auditd rules' keyword
+lists search every field of a record, and looking them up for every event would
+cost too much. The exec event of a process can still be queued when its next
+event raises an alert, so the lookup waits up to 50 ms while the exec reader is
+behind the event. IOC alerts have no rate limit, so `waitBudget` caps these
+waits at a tenth of the time.
+
+### Which program an event is about
+
+File, network and BPF events carry the pid, the process's start time and its
+`self_exec_id` (`bpf/aurora_task.h`), because the process is often gone, and its
+pid reused, when userland reads the event. `programOf` (`exec_exe.go`) looks for
+that program in this order:
+
+1. the correlator, if the exec event has been handled
+2. the map `exe_paths`, which `exec_exe.c` fills at every exec. The exec reader
+   deletes an entry only after it has filled the correlator.
+3. the correlator again, for a later exec of the same process: in `cmd > file`
+   the shell's child opens the file and then becomes `cmd`
+4. `/proc/PID/exe`, if the start time is right. The answer is cached per exec
+   (`procExes`): a busy service older than Aurora comes here with every event.
+5. the parent's program, if the process has its parent's exec ID: a fork keeps
+   the ID and every exec raises it, so the child never exec'd
+
+`/proc/PID/exe` names the new program a moment before `sched_process_exec`
+fires. If it differs from the parent's program although the exec ID is still
+the parent's, the process is in the middle of that exec.
 
 Command lines, images and working directories are controlled by whoever starts
 a process, so the cache is bounded by memory as well as by entries
