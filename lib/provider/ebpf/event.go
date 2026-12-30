@@ -28,6 +28,7 @@ type ebpfEvent struct {
 	// For alerts only, see AlertFields.
 	auditRule string      // the file or exec watch that set an auditd-shaped record's key
 	proc      *processRef // the process behind an event other than an exec, nil if unknown
+	newNode   *newNode    // what a mknod record's call creates, nil on other records
 }
 
 // ID returns the event identifier.

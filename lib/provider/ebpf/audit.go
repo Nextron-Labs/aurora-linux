@@ -591,9 +591,11 @@ func auditRecordsForSyscall(
 
 	// kindPath
 	var events []provider.Event
-	if info.emitSyscall {
+	if info.emitSyscall { // mknod
 		p.key = ""
-		events = append(events, p.syscallRecord())
+		rec := p.syscallRecord()
+		rec.newNode = newNodeFromSyscall(raw)
+		events = append(events, rec)
 	}
 
 	// SYSCALL-level argument values are not meaningful for PATH records.

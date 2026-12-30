@@ -296,7 +296,7 @@ The fields are named as in auditd's own log. `type` is the record type.
 | `SERVICE_STOP` | `unit`, `res` |
 | `ADD_USER` | `acct`, `res` |
 
-Alerts on these records also have `CommandLine`, `ParentImage`, `ParentCommandLine` and `audit_rule`, which rules can't match on. See [Detection](detection.md#the-process-behind-an-alert).
+Alerts on these records also have `CommandLine`, `ParentImage`, `ParentCommandLine` and `audit_rule`, and on a `mknod` call the `name` and `file_type` of the file it creates. Rules can't match on these. See [Detection](detection.md#the-process-behind-an-alert).
 
 Records read from a real auditd log (`--audit-mode auditd`) don't have these added fields.
 
