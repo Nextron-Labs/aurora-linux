@@ -52,6 +52,8 @@ aurora-linux/
 │       ├── validate.go          Startup parameter validation (user-facing errors)
 │       ├── output_format.go     syslog/json format resolution
 │       ├── output_sinks.go      log file sink; queued, non-blocking TCP and UDP sinks
+│       ├── profiling.go         Profiling socket and endpoint, figures for collect-profile
+│       ├── resources.go         CPU and memory of Aurora's own process
 │       └── tamper.go            Anti-tamper: alerts, canary loop, event-loss checks
 ├── cmd/aurora-util/             update-signatures, upgrade-aurora, collect-profile
 ├── lib/
@@ -89,6 +91,7 @@ aurora-linux/
 │   ├── consumer/
 │   │   ├── sigma/               Sigma rule loading, logsource routing, matching, throttling, match evidence
 │   │   └── ioc/                 Filename and C2 IOC matching
+│   ├── profiling/               What the profiling endpoint reports (shared with aurora-util)
 │   └── logging/                 JSON, syslog and text formatters
 ├── third_party/go-sigma-rule-engine/   Patched copy of the Sigma engine (Apache-2.0)
 ├── resources/
@@ -433,6 +436,7 @@ Startup validation (`agent/validate.go`) fails fast with actionable errors when:
 - format flags are not `syslog` or `json`.
 - `--tcp-target` / `--udp-target` are not valid `host:port`, or
   `--pprof-listen` is not a loopback `host:port`.
+- `--pprof-socket` is neither an absolute path nor `off`.
 - `--no-stdout` is set without a log file, TCP or UDP sink.
 - an explicitly set `--filename-iocs` / `--c2-iocs` file cannot be read.
 

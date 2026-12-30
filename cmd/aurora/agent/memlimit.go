@@ -45,16 +45,30 @@ func applyGoMemoryLimit(procCgroup, cgroupRoot string) int64 {
 // or any of its ancestors. procCgroup is /proc/self/cgroup, cgroupRoot the
 // cgroup mount (/sys/fs/cgroup).
 func cgroupMemoryLimit(procCgroup, cgroupRoot string) (int64, bool) {
-	data, err := os.ReadFile(procCgroup)
-	if err != nil {
-		return 0, false
-	}
 	var limit int64
 	found := false
 	consider := func(v int64, ok bool) {
 		if ok && (!found || v < limit) {
 			limit, found = v, true
 		}
+	}
+	eachMemoryCgroup(procCgroup, cgroupRoot, func(dir string, v2 bool) {
+		if !v2 {
+			consider(readCgroupLimit(filepath.Join(dir, "memory.limit_in_bytes")))
+			return
+		}
+		consider(readCgroupLimit(filepath.Join(dir, "memory.max")))
+		consider(readCgroupLimit(filepath.Join(dir, "memory.high")))
+	})
+	return limit, found
+}
+
+// eachMemoryCgroup calls fn for the directory of each cgroup that accounts for
+// the process's memory (v2, or v1's memory controller), then for its ancestors.
+func eachMemoryCgroup(procCgroup, cgroupRoot string, fn func(dir string, v2 bool)) {
+	data, err := os.ReadFile(procCgroup)
+	if err != nil {
+		return
 	}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
@@ -65,17 +79,11 @@ func cgroupMemoryLimit(procCgroup, cgroupRoot string) (int64, bool) {
 		}
 		switch {
 		case parts[0] == "0" && parts[1] == "":
-			walkCgroup(cgroupRoot, parts[2], func(dir string) {
-				consider(readCgroupLimit(filepath.Join(dir, "memory.max")))
-				consider(readCgroupLimit(filepath.Join(dir, "memory.high")))
-			})
+			walkCgroup(cgroupRoot, parts[2], func(dir string) { fn(dir, true) })
 		case hasController(parts[1], "memory"):
-			walkCgroup(filepath.Join(cgroupRoot, "memory"), parts[2], func(dir string) {
-				consider(readCgroupLimit(filepath.Join(dir, "memory.limit_in_bytes")))
-			})
+			walkCgroup(filepath.Join(cgroupRoot, "memory"), parts[2], func(dir string) { fn(dir, false) })
 		}
 	}
-	return limit, found
 }
 
 func hasController(list, name string) bool {

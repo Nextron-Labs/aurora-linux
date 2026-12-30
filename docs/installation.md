@@ -229,14 +229,61 @@ tail -n 30 /var/log/aurora-linux/maintenance.log
 
 ## Profiling
 
-To investigate CPU or memory use, start Aurora with a local pprof endpoint and collect profiles:
+To investigate Aurora's CPU or memory use, collect profiles from the running service. This needs no restart:
 
 ```bash
-# Add to AURORA_EXTRA_ARGS, then restart the service
---pprof-listen 127.0.0.1:6060
-
-# CPU (30 s) and heap profiles
-sudo /opt/aurora-linux/aurora-util collect-profile --pprof-url http://127.0.0.1:6060 --output-dir /tmp/aurora-profiles
+# CPU profile (30 s) and heap profile
+sudo /opt/aurora-linux/aurora-util collect-profile --output-dir /var/tmp/aurora-profiles
 ```
 
-`--pprof-listen` only accepts loopback addresses. Remove it when you're done.
+To see how the use develops, collect them at intervals. This runs in the background for 24 hours:
+
+```bash
+sudo systemd-run --unit aurora-profile /opt/aurora-linux/aurora-util collect-profile \
+  --interval 10m --duration 24h --output-dir /var/tmp/aurora-profiles
+```
+
+`sudo systemctl stop aurora-profile` ends it early, and `journalctl -u aurora-profile` shows its messages. If Aurora restarts in the meantime, the collection carries on with the new process. You get:
+
+| File | Content |
+|---|---|
+| `aurora-cpu-30s-<time>.pprof`, `aurora-heap-<time>.pprof` | One set of profiles per interval |
+| `aurora-stats-<time>.csv` | Aurora's figures over time, one row a minute (or per interval, if that is shorter) |
+| `aurora-ebpf-<time>.csv` | Runs and CPU time of each eBPF program, per interval |
+
+Look at a profile with Go's tools. Compare two heap profiles to see what grew in between:
+
+```bash
+go tool pprof -http=:0 aurora-cpu-30s-<time>.pprof
+go tool pprof -http=:0 -diff_base aurora-heap-<earlier>.pprof aurora-heap-<later>.pprof
+```
+
+The columns of `aurora-stats-<time>.csv`. All percentages are shares of one CPU core, like the service's `CPUQuota=`:
+
+| Column | Meaning |
+|---|---|
+| `time`, `uptime_seconds` | Time of the row, and how long Aurora had been running |
+| `cpu_pct` | CPU use of Aurora's process since the previous row |
+| `rss_bytes` | Memory of the process in RAM |
+| `cgroup_bytes` | Memory of the service as the kernel counts it for `MemoryMax=`: the process, its eBPF maps and cached files |
+| `heap_bytes`, `go_bytes` | Memory in Go's heap objects, and all memory Go holds |
+| `goroutines`, `gc_cycles` | Running goroutines, garbage collections since the start |
+| `events_processed`, `events_lost`, `sigma_matches`, `ioc_matches` | Counts since the start |
+| `correlator_size`, `correlator_bytes` | Entries and memory of the parent process cache |
+| `bpf_map_bytes` | Memory of Aurora's eBPF maps in the kernel |
+| `bpf_cpu_pct` | CPU use of Aurora's eBPF programs since the previous row. They run on behalf of other processes, so `cpu_pct` doesn't include it |
+
+The kernel measures the run time of eBPF programs only on request. `collect-profile --interval` has Aurora turn that on, for all eBPF programs on the host, and it goes off again when the collection ends, however it ends.
+
+### Profiling socket
+
+The profiles come from the Unix socket `/run/aurora-linux/pprof.sock`, which only root can use. Aurora creates it when it runs as a service. Set another path with `--pprof-socket <path>`, or turn it off with `--pprof-socket off`, both in `AURORA_EXTRA_ARGS`.
+
+Without `aurora-util`, use `curl`:
+
+```bash
+sudo curl --unix-socket /run/aurora-linux/pprof.sock -o heap.pprof http://aurora/debug/pprof/heap
+sudo curl --unix-socket /run/aurora-linux/pprof.sock http://aurora/debug/aurora/stats
+```
+
+`--pprof-listen 127.0.0.1:6060` serves the same on a TCP port (loopback addresses only). Every local user can connect to that, so remove it when you're done. `collect-profile` uses it with `--pprof-url http://127.0.0.1:6060`.

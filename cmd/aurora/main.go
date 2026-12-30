@@ -88,7 +88,8 @@ func main() {
 	flags.BoolVarP(&params.Verbose, "verbose", "v", false, "Enable debug-level logging")
 	flags.IntVar(&params.StatsInterval, "stats-interval", params.StatsInterval, "Stats logging interval in seconds (0=disabled)")
 	flags.BoolVar(&params.SigmaNoCollapseWS, "sigma-no-collapse-ws", params.SigmaNoCollapseWS, "Disable sigma whitespace collapsing during pattern matching (default: true)")
-	flags.StringVar(&params.PprofListen, "pprof-listen", "", "Enable pprof HTTP endpoint on loopback host:port (example: 127.0.0.1:6060)")
+	flags.StringVar(&params.PprofListen, "pprof-listen", "", "Also serve the profiling endpoint on loopback host:port, for any local user (example: 127.0.0.1:6060)")
+	flags.StringVar(&params.PprofSocket, "pprof-socket", "", "Unix socket for profiling, for root only (default: pprof.sock in the systemd service's runtime directory; off = none)")
 	flags.StringSliceVar(&params.SyslogFiles, "syslog-log", nil, "Optional: syslog-style log file to tail for the Sigma syslog/auth/sshd/cron rules (repeatable, e.g. /var/log/syslog, /var/log/auth.log, /var/log/messages)")
 	flags.BoolVar(&params.SyslogJournal, "syslog-journal", false, "Optional: also follow the systemd journal as syslog input (needs journalctl)")
 	flags.StringVar(&params.TamperProtection, "tamper-protection", "", "Anti-tamper mode: detect (default: alert on kill/ptrace/eBPF interference, canary self-test), enforce (also deny via BPF-LSM; blocks other tracing eBPF tools) or off")
@@ -179,6 +180,8 @@ func applyCLIOverrides(set *pflag.FlagSet, dst *agent.Parameters, cli agent.Para
 			dst.SigmaNoCollapseWS = cli.SigmaNoCollapseWS
 		case "pprof-listen":
 			dst.PprofListen = cli.PprofListen
+		case "pprof-socket":
+			dst.PprofSocket = cli.PprofSocket
 		case "syslog-log":
 			dst.SyslogFiles = append([]string(nil), cli.SyslogFiles...)
 		case "syslog-journal":

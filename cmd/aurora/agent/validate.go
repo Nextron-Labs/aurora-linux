@@ -96,6 +96,10 @@ func ValidateParameters(params Parameters) error {
 		}
 	}
 
+	if p := strings.TrimSpace(params.PprofSocket); p != "" && p != PprofSocketOff && !filepath.IsAbs(p) {
+		return fmt.Errorf("--pprof-socket must be an absolute path or %q, got %q", PprofSocketOff, p)
+	}
+
 	if params.LogFile != "" {
 		logDir := filepath.Dir(filepath.Clean(params.LogFile))
 		st, err := os.Stat(logDir)

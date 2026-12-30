@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Nextron-Labs/aurora-linux/lib/profiling"
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 )
@@ -38,97 +39,184 @@ func (ids *BPFObjectIDs) named(cmd, id uint32) bool {
 	return false
 }
 
-func (ids *BPFObjectIDs) addProgram(p *ebpf.Program) {
-	if id, ok := programID(p); ok {
-		ids.Programs = append(ids.Programs, uint32(id))
+// objectSet is a set of BPF programs, maps and links Aurora created.
+type objectSet struct {
+	programs []namedProgram
+	maps     []*ebpf.Map
+	links    []link.Link
+}
+
+type namedProgram struct {
+	name string
+	prog *ebpf.Program
+}
+
+func (s *objectSet) addProgram(name string, p *ebpf.Program) {
+	if p != nil {
+		s.programs = append(s.programs, namedProgram{name, p})
 	}
 }
 
-func (ids *BPFObjectIDs) addMap(m *ebpf.Map) {
-	if m == nil {
-		return
-	}
-	info, err := m.Info()
-	if err != nil {
-		return
-	}
-	if id, ok := info.ID(); ok {
-		ids.Maps = append(ids.Maps, uint32(id))
-	}
-}
-
-func (ids *BPFObjectIDs) addMaps(ms ...*ebpf.Map) {
+func (s *objectSet) addMaps(ms ...*ebpf.Map) {
 	for _, m := range ms {
-		ids.addMap(m)
+		if m != nil {
+			s.maps = append(s.maps, m)
+		}
 	}
 }
 
-func (ids *BPFObjectIDs) addLinks(links ...link.Link) {
+func (s *objectSet) addLinks(links ...link.Link) {
 	for _, l := range links {
-		if l == nil {
-			continue
+		if l != nil {
+			s.links = append(s.links, l)
 		}
+	}
+}
+
+// addCollection adds a collection's programs and maps. suffix tells its
+// programs apart from those with the same name in another collection.
+func (s *objectSet) addCollection(c *ebpf.Collection, suffix string) {
+	if c == nil {
+		return
+	}
+	for name, p := range c.Programs {
+		s.addProgram(name+suffix, p)
+	}
+	for _, m := range c.Maps {
+		s.addMaps(m)
+	}
+}
+
+// ids returns the kernel IDs of the objects.
+func (s *objectSet) ids() BPFObjectIDs {
+	var ids BPFObjectIDs
+	for _, p := range s.programs {
+		if info, err := p.prog.Info(); err == nil {
+			if id, ok := info.ID(); ok {
+				ids.Programs = append(ids.Programs, uint32(id))
+			}
+		}
+	}
+	for _, m := range s.maps {
+		if info, err := m.Info(); err == nil {
+			if id, ok := info.ID(); ok {
+				ids.Maps = append(ids.Maps, uint32(id))
+			}
+		}
+	}
+	for _, l := range s.links {
 		if info, err := l.Info(); err == nil {
 			ids.Links = append(ids.Links, uint32(info.ID))
 		}
 	}
+	return ids
 }
 
-func (ids *BPFObjectIDs) addCollection(c *ebpf.Collection) {
-	if c == nil {
-		return
+// mapBytes returns the kernel memory of the maps. Collections share some maps,
+// which count once.
+func (s *objectSet) mapBytes() uint64 {
+	var total uint64
+	seen := map[ebpf.MapID]bool{}
+	for _, m := range s.maps {
+		info, err := m.Info()
+		if err != nil {
+			continue
+		}
+		if id, ok := info.ID(); ok {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+		}
+		if n, ok := info.Memlock(); ok {
+			total += n
+		}
 	}
-	for _, p := range c.Programs {
-		ids.addProgram(p)
-	}
-	for _, m := range c.Maps {
-		ids.addMap(m)
-	}
+	return total
 }
 
-func programID(p *ebpf.Program) (ebpf.ProgramID, bool) {
-	if p == nil {
-		return 0, false
+// runTimes returns how often and how long each program ran, by name. The
+// kernel counts only while MeasureRunTimes is on.
+func (s *objectSet) runTimes() []profiling.BPFProgram {
+	var out []profiling.BPFProgram
+	for _, p := range s.programs {
+		st, err := p.prog.Stats()
+		if err != nil {
+			continue
+		}
+		out = append(out, profiling.BPFProgram{
+			Name: p.name, Runs: st.RunCount, RunNanoseconds: uint64(st.Runtime.Nanoseconds()),
+		})
 	}
-	info, err := p.Info()
+	slices.SortFunc(out, func(a, b profiling.BPFProgram) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// Usage returns the memory of the eBPF maps of the listener and, if it isn't
+// nil, the tamper sensor, and with runTimes the run times of their programs.
+func Usage(l *Listener, sensor *TamperSensor, runTimes bool) profiling.BPF {
+	set := l.objects()
+	if sensor != nil {
+		set.addCollection(sensor.mon, "")
+		set.addCollection(sensor.lsm, " (lsm)")
+	}
+	u := profiling.BPF{MapBytes: set.mapBytes()}
+	if runTimes {
+		u.Programs = set.runTimes()
+	}
+	return u
+}
+
+// MeasureRunTimes makes the kernel measure the run time of all eBPF programs
+// on the host until the returned function is called or Aurora exits. It costs
+// two clock reads per program run. Needs Linux 5.8 and CAP_SYS_ADMIN.
+func MeasureRunTimes() (stop func(), err error) {
+	const bpfStatsRunTime = 0 // BPF_STATS_RUN_TIME
+	c, err := ebpf.EnableStats(bpfStatsRunTime)
 	if err != nil {
-		return 0, false
+		return nil, err
 	}
-	return info.ID()
+	return func() { _ = c.Close() }, nil
 }
 
 // OwnObjects returns the IDs of every BPF program, map and link the listener
 // created.
 func (l *Listener) OwnObjects() BPFObjectIDs {
-	var ids BPFObjectIDs
+	set := l.objects()
+	return set.ids()
+}
+
+// objects returns every BPF program, map and link the listener created.
+func (l *Listener) objects() objectSet {
+	var s objectSet
 	// bpf2go objects: listed explicitly (compile-checked) — their embedded
 	// Programs/Maps structs have unexported types, so reflection cannot be
 	// used to enumerate them.
 	if o := l.execObjs; o != nil {
-		ids.addProgram(o.TraceSchedProcessExec)
-		ids.addMaps(o.Events, o.LostEvents, o.SelfPids)
+		s.addProgram("trace_sched_process_exec", o.TraceSchedProcessExec)
+		s.addMaps(o.Events, o.LostEvents, o.SelfPids)
 	}
-	ids.addCollection(l.fileColl)
-	ids.addLinks(l.fileLinks...)
+	s.addCollection(l.fileColl, "")
+	s.addLinks(l.fileLinks...)
 	if o := l.netObjs; o != nil {
-		ids.addProgram(o.TraceInetSockSetState)
-		ids.addMaps(o.NetEvents, o.NetLostEvents, o.NetConfig, o.SelfPids)
+		s.addProgram("trace_inet_sock_set_state", o.TraceInetSockSetState)
+		s.addMaps(o.NetEvents, o.NetLostEvents, o.NetConfig, o.SelfPids)
 	}
 	if o := l.bpfObjs; o != nil {
-		ids.addProgram(o.TraceSysEnterBpf)
-		ids.addProgram(o.TraceSysExitBpf)
-		ids.addMaps(o.BpfArgs, o.BpfEvents, o.BpfLostEvents, o.SelfPids)
+		s.addProgram("trace_sys_enter_bpf", o.TraceSysEnterBpf)
+		s.addProgram("trace_sys_exit_bpf", o.TraceSysExitBpf)
+		s.addMaps(o.BpfArgs, o.BpfEvents, o.BpfLostEvents, o.SelfPids)
 	}
-	ids.addCollection(l.auditColl)
-	ids.addCollection(l.hookColl)
-	ids.addCollection(l.scColl)
-	ids.addCollection(l.exeColl)
-	ids.addLinks(l.execLink, l.netLink, l.bpfEnter, l.bpfExit, l.exeLink)
-	ids.addCollection(l.netAcceptColl)
-	ids.addLinks(l.netAcceptLink)
-	ids.addLinks(l.auditLinks...)
-	ids.addLinks(l.hookLinks...)
-	return ids
+	s.addCollection(l.auditColl, "")
+	s.addCollection(l.hookColl, "")
+	s.addCollection(l.scColl, "")
+	s.addCollection(l.exeColl, "")
+	s.addLinks(l.execLink, l.netLink, l.bpfEnter, l.bpfExit, l.exeLink)
+	s.addCollection(l.netAcceptColl, "")
+	s.addLinks(l.netAcceptLink)
+	s.addLinks(l.auditLinks...)
+	s.addLinks(l.hookLinks...)
+	return s
 }
 
 // ControlFileKeys returns the inodes of files that can kill, freeze or

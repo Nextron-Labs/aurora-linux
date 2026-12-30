@@ -35,6 +35,7 @@ verbose: true
 stats-interval: 30
 sigma-no-collapse-ws: true
 pprof-listen: 127.0.0.1:6060
+pprof-socket: /run/test/pprof.sock
 audit-log:
   - /var/log/audit/audit.log
   - /var/log/audit/audit.log.1
@@ -89,6 +90,9 @@ audit-log:
 	}
 	if !params.SigmaNoCollapseWS {
 		t.Fatalf("SigmaNoCollapseWS = %v, want true", params.SigmaNoCollapseWS)
+	}
+	if params.PprofSocket != "/run/test/pprof.sock" {
+		t.Fatalf("PprofSocket = %q, want /run/test/pprof.sock", params.PprofSocket)
 	}
 	if params.PprofListen != "127.0.0.1:6060" {
 		t.Fatalf("PprofListen = %q, want 127.0.0.1:6060", params.PprofListen)

@@ -2,12 +2,9 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/http/pprof"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -49,8 +46,12 @@ type Agent struct {
 	closers        []func() error
 	netSinks       []*networkSink // --tcp-target, --udp-target; for their drop counts
 	pprofSrv       *http.Server
-	pprofAddr      string
-	tamper         atomic.Pointer[tamperGuard]
+	pprofAddr      string // of --pprof-listen
+	pprofCancel    context.CancelFunc
+	// collecting is set once the fields the profiling endpoint reads from other
+	// goroutines (listener, dist, consumer, ioc, correlator) are final.
+	collecting atomic.Bool
+	tamper     atomic.Pointer[tamperGuard]
 	// providers tracks every provider's event loop (eBPF, audit log,
 	// syslog) so consumers are only closed after their callbacks returned.
 	providers sync.WaitGroup
@@ -94,6 +95,7 @@ func (a *Agent) Run() error {
 	} else {
 		log.Info("Aurora Linux detection agent starting")
 	}
+	pprofSocket, _ := a.pprofSocketPath()
 	log.WithField(logging.AgentRunIDKey, a.alertContext.RunID).WithFields(log.Fields{
 		"rules":             a.params.RuleDirs,
 		"filename_iocs":     a.params.FilenameIOCPath,
@@ -109,6 +111,7 @@ func (a *Agent) Run() error {
 		"tcp_target":        a.params.TCPTarget,
 		"udp_target":        a.params.UDPTarget,
 		"pprof_listen":      a.params.PprofListen,
+		"pprof_socket":      pprofSocket,
 		"audit_mode":        auditMode,
 		"tamper_protection": tamperMode,
 		"syslog_files":      a.params.SyslogFiles,
@@ -227,6 +230,7 @@ func (a *Agent) Run() error {
 		return fmt.Errorf("initializing eBPF listener: %w", err)
 	}
 
+	a.collecting.Store(true)
 	log.Info("eBPF listener initialized, starting event collection")
 
 	// Legacy mode: tail auditd log files instead of using the eBPF records.
@@ -457,63 +461,13 @@ func (a *Agent) addAuditStats(fields log.Fields) {
 	}
 }
 
-func (a *Agent) startPprofEndpoint() error {
-	listenAddr := strings.TrimSpace(a.params.PprofListen)
-	if listenAddr == "" {
-		return nil
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	ln, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		return fmt.Errorf("starting pprof endpoint on %q: %w", listenAddr, err)
-	}
-
-	a.pprofSrv = srv
-	a.pprofAddr = ln.Addr().String()
-	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.WithError(err).Error("pprof endpoint stopped unexpectedly")
-		}
-	}()
-
-	log.WithField("pprof_listen", a.pprofAddr).Info("pprof endpoint enabled")
-	return nil
-}
-
-func (a *Agent) stopPprofEndpoint() {
-	if a.pprofSrv == nil {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	if err := a.pprofSrv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.WithError(err).Warn("Failed to shut down pprof endpoint cleanly")
-	}
-
-	a.pprofSrv = nil
-	a.pprofAddr = ""
-}
-
 // reportStats periodically logs processing statistics.
 func (a *Agent) reportStats(stop <-chan struct{}, done chan<- struct{}) {
 	ticker := time.NewTicker(time.Duration(a.params.StatsInterval) * time.Second)
 	defer ticker.Stop()
 	defer close(done)
 
+	cpu := newCPUMeter()
 	for {
 		select {
 		case <-stop:
@@ -541,6 +495,7 @@ func (a *Agent) reportStats(stop <-chan struct{}, done chan<- struct{}) {
 		a.addCorrelatorStats(fields)
 		a.addAuditStats(fields)
 		a.addOutputStats(fields)
+		a.addResourceStats(fields, cpu)
 		if a.dnsSniffer != nil {
 			fields["dns_responses"], fields["dns_addresses"] = a.dnsSniffer.Stats()
 		}
