@@ -62,11 +62,8 @@ func TestCloseLogFileIsIdempotent(t *testing.T) {
 		t.Fatalf("CreateTemp() error = %v", err)
 	}
 
-	a := &Agent{logFile: f}
+	a := &Agent{logFile: &logFileSink{file: f}}
 	a.closeLogFile()
-	if a.logFile != nil {
-		t.Fatal("logFile should be nil after first close")
-	}
 
 	// Second call should be a no-op.
 	a.closeLogFile()

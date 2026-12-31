@@ -17,6 +17,9 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// formattedOutputHook gives every alert to one output. The writer must not
+// return errors: logrus stops at the first hook that fails, so the outputs
+// after it would miss the alert too.
 type formattedOutputHook struct {
 	formatter log.Formatter
 	writer    io.Writer
@@ -272,6 +275,12 @@ func (s *networkSink) run() {
 // it can never be written, or until the flush time at shutdown ran out.
 func (s *networkSink) send(msg []byte) {
 	defer s.queuedBytes.Add(-int64(len(msg)))
+	// Only for a connection that has already carried an alert: a receiver that
+	// hangs up at once must not lead to one new connection after the other.
+	if s.network == "tcp" && s.conn != nil && peerClosed(s.conn) {
+		log.WithField("target", s.target).Debugf("%s alert target closed the connection; reconnecting", s.label)
+		s.closeConn()
+	}
 	for {
 		if s.stopCtx.Err() != nil {
 			s.dropped.Add(1)
@@ -402,6 +411,37 @@ func (s *networkSink) closeConn() {
 	}
 	_ = s.conn.Close()
 	s.conn = nil
+}
+
+// peerClosed reports whether the receiver has closed or reset an open TCP
+// connection. A write doesn't tell: the kernel still accepts the first one
+// after the receiver hung up, and the alert is lost without an error. It
+// never waits, and throws away what the receiver sent, because the end of the
+// connection only shows once everything before it has been read.
+func peerClosed(conn net.Conn) bool {
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return false
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return false
+	}
+	closed := false
+	buf := make([]byte, 512)
+	_ = raw.Read(func(fd uintptr) bool {
+		// Bounded, so a receiver that never stops sending can't hold up alerts.
+		for range 128 {
+			n, err := syscall.Read(int(fd), buf)
+			if n > 0 || errors.Is(err, syscall.EINTR) {
+				continue
+			}
+			closed = !errors.Is(err, syscall.EAGAIN)
+			break
+		}
+		return true // don't wait for more
+	})
+	return closed
 }
 
 func isTimeout(err error) bool {

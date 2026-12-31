@@ -51,7 +51,8 @@ aurora-linux/
 │       ├── config.go            YAML config file (--config)
 │       ├── validate.go          Startup parameter validation (user-facing errors)
 │       ├── output_format.go     syslog/json format resolution
-│       ├── output_sinks.go      log file sink; queued, non-blocking TCP and UDP sinks
+│       ├── logfile_sink.go      log file sink: a write error doesn't reach the other outputs
+│       ├── output_sinks.go      queued, non-blocking TCP and UDP sinks
 │       ├── profiling.go         Profiling socket and endpoint, figures for collect-profile
 │       ├── resources.go         CPU and memory of Aurora's own process
 │       └── tamper.go            Anti-tamper: alerts, canary loop, event-loss checks
