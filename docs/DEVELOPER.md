@@ -836,7 +836,7 @@ Implemented and covered by tests: the providers, enrichment, the Sigma and
 IOC consumers, logsource routing, the auditd-compatible records, syslog input,
 anti-tamper, output sinks, config file support, and the install and
 maintenance tooling. The open items below were checked against the code on
-`master` for v0.5.2.
+`master` for v0.5.3.
 
 ### Verification
 
