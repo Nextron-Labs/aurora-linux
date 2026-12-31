@@ -690,7 +690,7 @@ func TestPeerClosed(t *testing.T) {
 				if err != nil {
 					t.Fatalf("FileConn() error = %v", err)
 				}
-				defer ends[i].Close()
+				t.Cleanup(func() { _ = ends[i].Close() })
 			}
 			if _, err := ends[1].Write(make([]byte, tc.sent)); err != nil {
 				t.Fatalf("Write() error = %v", err)
