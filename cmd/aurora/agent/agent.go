@@ -42,7 +42,7 @@ type Agent struct {
 	statsStop      chan struct{}
 	statsDone      chan struct{}
 	alertContext   *logging.AlertContext
-	logFile        *os.File
+	logFile        *logFileSink // --logfile
 	closers        []func() error
 	netSinks       []*networkSink // --tcp-target, --udp-target; for their drop counts
 	pprofSrv       *http.Server
@@ -565,14 +565,14 @@ func (a *Agent) configureLogging() (*log.Logger, error) {
 			return nil, err
 		}
 
-		f, err := openSecureLogFile(a.params.LogFile)
+		s, err := openLogFileSink(a.params.LogFile)
 		if err != nil {
 			return nil, err
 		}
-		a.logFile = f
+		a.logFile = s
 		matchLogger.AddHook(&formattedOutputHook{
 			formatter: formatterForOutputFormat(format),
-			writer:    f,
+			writer:    s,
 		})
 	}
 
@@ -624,9 +624,13 @@ func (a *Agent) closeNetworkSinks() {
 	}
 }
 
-// addOutputStats reports the alerts each network target lost because it was
+// addOutputStats reports the alerts that could not be written to the log file
+// (logfile_alerts_dropped), and those each network target lost because it was
 // unreachable or too slow (tcp_alerts_dropped, udp_alerts_dropped).
 func (a *Agent) addOutputStats(fields log.Fields) {
+	if a.logFile != nil {
+		fields["logfile_alerts_dropped"] = a.logFile.Dropped()
+	}
 	for _, s := range a.netSinks {
 		fields[s.network+"_alerts_dropped"] = s.Dropped()
 	}
@@ -646,11 +650,8 @@ func (a *Agent) closeLogFile() {
 	if a.logFile == nil {
 		return
 	}
-
-	f := a.logFile
-	a.logFile = nil
-	log.SetOutput(os.Stderr)
-	if err := f.Close(); err != nil {
+	// a.logFile stays set: the final statistics still read its counter.
+	if err := a.logFile.Close(); err != nil {
 		log.WithError(err).Warn("Failed to close log file cleanly")
 	}
 }
@@ -761,7 +762,7 @@ func openSecureLogFile(path string) (*os.File, error) {
 
 	fd, err := syscall.Open(
 		path,
-		syscall.O_CREAT|syscall.O_WRONLY|syscall.O_APPEND|syscall.O_NOFOLLOW,
+		syscall.O_CREAT|syscall.O_RDWR|syscall.O_APPEND|syscall.O_NOFOLLOW,
 		0600,
 	)
 	if err != nil {

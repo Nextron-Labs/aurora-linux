@@ -1,11 +1,13 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -572,6 +574,158 @@ func TestNetworkSinkReconnectsAfterServerDrop(t *testing.T) {
 	}
 }
 
+// recordingDial dials for real and hands out the latest connection.
+type recordingDial struct {
+	mu    sync.Mutex
+	conn  net.Conn
+	dials int
+}
+
+func (d *recordingDial) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err == nil {
+		d.conn = conn
+		d.dials++
+	}
+	return conn, err
+}
+
+func (d *recordingDial) latest() (net.Conn, int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.conn, d.dials
+}
+
+// Many receivers hang up on a quiet connection. The write after that still
+// succeeds, so the alert would be lost without an error.
+func TestNetworkSinkNoticesClosedIdleConnection(t *testing.T) {
+	for name, hangUp := range map[string]func(*net.TCPConn){
+		"closed": func(*net.TCPConn) {},
+		"reset":  func(c *net.TCPConn) { _ = c.SetLinger(0) },
+		// The end of the connection comes after unread data.
+		"closed after a message": func(c *net.TCPConn) { _, _ = c.Write(make([]byte, 5000)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			status := captureStatusLog(t)
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("net.Listen() error = %v", err)
+			}
+			defer ln.Close()
+			lines := make(chan string, 16)
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					line, _ := bufio.NewReader(conn).ReadString('\n')
+					hangUp(conn.(*net.TCPConn))
+					_ = conn.Close()
+					lines <- line
+				}
+			}()
+
+			d := &recordingDial{}
+			opts := testSinkOptions()
+			opts.dial = d.dial
+			s := newTestSink(t, "tcp", ln.Addr().String(), opts)
+			const n = 5
+			for i := 0; i < n; i++ {
+				_, _ = s.Write([]byte(alertLine(i)))
+				select {
+				case got := <-lines:
+					if got != alertLine(i) {
+						t.Fatalf("receiver got %q, want %q", got, alertLine(i))
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("alert %d never arrived", i)
+				}
+				// Wait until the hang-up has reached this end.
+				conn, _ := d.latest()
+				for deadline := time.Now().Add(5 * time.Second); !peerClosed(conn); {
+					if time.Now().After(deadline) {
+						t.Fatal("peerClosed() stays false on a closed connection")
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+			if _, dials := d.latest(); dials != n {
+				t.Errorf("%d connections for %d alerts", dials, n)
+			}
+			if d := s.Dropped(); d != 0 {
+				t.Errorf("Dropped() = %d, want 0", d)
+			}
+			if status.Len() != 0 {
+				t.Errorf("nothing was lost, but the status log has:\n%s", status)
+			}
+		})
+	}
+}
+
+// One look must be enough, also when unread data comes before the end. On a
+// socket pair, what the peer did is visible at once.
+func TestPeerClosed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sent  int
+		close bool
+	}{
+		"open":              {0, false},
+		"open with data":    {5000, false},
+		"closed":            {0, true},
+		"closed after data": {5000, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+			if err != nil {
+				t.Fatalf("Socketpair() error = %v", err)
+			}
+			var ends [2]net.Conn
+			for i, fd := range fds {
+				f := os.NewFile(uintptr(fd), "socketpair")
+				ends[i], err = net.FileConn(f)
+				_ = f.Close()
+				if err != nil {
+					t.Fatalf("FileConn() error = %v", err)
+				}
+				t.Cleanup(func() { _ = ends[i].Close() })
+			}
+			if _, err := ends[1].Write(make([]byte, tc.sent)); err != nil {
+				t.Fatalf("Write() error = %v", err)
+			}
+			if tc.close {
+				_ = ends[1].Close()
+			}
+			if got := peerClosed(ends[0]); got != tc.close {
+				t.Fatalf("peerClosed() = %v, want %v", got, tc.close)
+			}
+		})
+	}
+}
+
+// An open connection stays in use, also when the receiver sends data.
+func TestNetworkSinkKeepsOpenConnection(t *testing.T) {
+	r := startTCPReceiver(t)
+	d := &recordingDial{}
+	opts := testSinkOptions()
+	opts.dial = d.dial
+	s := newTestSink(t, "tcp", r.ln.Addr().String(), opts)
+	var want strings.Builder
+	for i := 0; i < 20; i++ {
+		_, _ = s.Write([]byte(alertLine(i)))
+		want.WriteString(alertLine(i))
+		r.waitFor(t, want.String(), 5*time.Second)
+		r.mu.Lock()
+		_, _ = r.conns[0].Write([]byte("ok\n"))
+		r.mu.Unlock()
+	}
+	if _, dials := d.latest(); dials != 1 {
+		t.Fatalf("%d connections, want 1", dials)
+	}
+}
+
 // A connection that breaks after part of an alert went out must not lead to
 // a truncated line followed by the whole line again.
 func TestNetworkSinkDoesNotResendPartlyWrittenAlert(t *testing.T) {
@@ -785,10 +939,11 @@ func TestNetworkSinkNoGoroutineLeakAfterClose(t *testing.T) {
 	}
 }
 
-func TestConfigureLoggingRegistersNetworkSinkStats(t *testing.T) {
+func TestConfigureLoggingRegistersOutputStats(t *testing.T) {
 	params := DefaultParameters()
 	params.TCPTarget = "127.0.0.1:1"
 	params.UDPTarget = "127.0.0.1:1"
+	params.LogFile = filepath.Join(t.TempDir(), "aurora.log")
 	a := New(params)
 	if _, err := a.configureLogging(); err != nil {
 		t.Fatalf("configureLogging() error = %v", err)
@@ -800,7 +955,7 @@ func TestConfigureLoggingRegistersNetworkSinkStats(t *testing.T) {
 	}
 	fields := log.Fields{}
 	a.addOutputStats(fields)
-	for _, key := range []string{"tcp_alerts_dropped", "udp_alerts_dropped"} {
+	for _, key := range []string{"logfile_alerts_dropped", "tcp_alerts_dropped", "udp_alerts_dropped"} {
 		if v, ok := fields[key]; !ok || v != uint64(0) {
 			t.Fatalf("stats field %s = %v (present %v), want 0", key, v, ok)
 		}

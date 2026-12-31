@@ -207,7 +207,7 @@ Most `rule_*` fields are left out here and in the next example.
 
 ## General rules
 
-- **One line per alert.** JSON output has one object per line (NDJSON), in UTF-8. The order of the fields has no meaning.
+- **One line per alert.** JSON output has one object per line (NDJSON), in UTF-8. The order of the fields has no meaning. After a full disk, the log file can contain an incomplete line, so skip lines that aren't valid JSON.
 - **Flat.** Only `sigma_match_details` is nested.
 - **Types.** Event fields are strings, including numbers and `"true"`/`"false"`. The exceptions are `event_id`, `event_process`, `ioc_score` and `ioc_line`, which are numbers, and the lists named below.
 - **Missing or empty.** A field that doesn't apply is left out. An empty string means that Aurora couldn't determine the value.
