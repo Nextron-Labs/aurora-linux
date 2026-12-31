@@ -128,7 +128,7 @@ An alert in JSON (`--json`), shortened:
   "alert_id": "04e81d8d-51dc-4369-a3ee-1ddcfeec2dfe",
   "agent_run_id": "R-s5ec9a3g81da",
   "agent_hostname": "web01",
-  "agent_version": "0.5.2",
+  "agent_version": "0.5.3",
   "rule_id": "e2072cab-8c9a-459b-b63c-40ae79e27031",
   "rule_title": "Decode Base64 Encoded Text",
   "sigma_match_strings": ["selection: '-d' in CommandLine", "selection: '/base64' in Image"],
