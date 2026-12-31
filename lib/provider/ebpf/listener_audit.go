@@ -46,6 +46,9 @@ var hookCoverage = map[string][]string{
 	"sc_personality64": {"audit_personality"},
 	"sc_memfd64":       {"audit_memfd_create"},
 	"sc_delmod64":      {"audit_delete_module"},
+	// no tracepoint fallback: new coverage
+	"hook_fix_setuid": nil, "hook_capset": nil, "hook_sb_mount": nil, "hook_socket_listen": nil,
+	"sc_iouring64": nil,
 }
 
 // forceLegacyHooks selects the legacy (no bpf_loop) hook programs even on new

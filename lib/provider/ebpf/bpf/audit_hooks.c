@@ -488,4 +488,39 @@ int BPF_PROG(hook_kernel_read_file, struct file *file, enum kernel_read_file_id 
 	return submit(e);
 }
 
+// ---------------------------------------------------------------------------
+// Mounts (no file watch involved). The setuid, capset and listen hooks are in
+// syscall_hooks.c: that object loads separately, so a problem with them cannot
+// cost the file and network hooks here.
+// ---------------------------------------------------------------------------
+
+SEC("fentry/security_sb_mount")
+int BPF_PROG(hook_sb_mount, const char *dev_name, const struct path *path,
+	     const char *type, unsigned long flags, void *data)
+{
+	if (is_self())
+		return 0;
+	struct hook_event *e = begin(HOP_MOUNT);
+	if (!e)
+		return 0;
+	set_path(e, path, NULL);
+	e->mode = (__u32)flags;
+	// path2 = "<fstype>\0<device>"; the fstype slot is always present (empty
+	// for bind and remount, where type is NULL) so userland can split it.
+	int n = 0;
+	if (type)
+		n = bpf_probe_read_kernel_str(e->path2, 64, type);
+	if (n <= 0) {
+		e->path2[0] = 0;
+		n = 1;
+	}
+	if (dev_name && n < 64) {
+		int m = bpf_probe_read_kernel_str(&e->path2[n & 63], 256, dev_name);
+		if (m > 0)
+			n += m;
+	}
+	e->path2_len = n;
+	return submit(e);
+}
+
 char LICENSE[] SEC("license") = "GPL";
